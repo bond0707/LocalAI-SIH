@@ -44,3 +44,11 @@ This record covers the application, deployment, tests and documentation changed 
 - Updated native entry points, sample environment, Make targets and helper scripts. Added a read-only preflight for the Python installation, TLS configuration, UI assets, optional package hashes, OCR weights and model manifests. `--hash-models` reads and verifies every referenced local blob.
 - Reworked Docker packaging for a disconnected app and Ollama network namespace, plus a separate loopback-published gateway to a private Unix socket. Added gateway socket restrictions, explicit image versions, local-only startup, a restricted build context and separate volumes. Updated legacy launch paths and Compose overrides.
 - Updated build settings, Python requirements and browser sandbox preparation. Excluded keys, model files, databases, wheelhouses, certificates, test output and backup folders from Git. Removed credential-bearing CSV debug output and reduced concurrent password hashing during bulk import.
+
+
+## Integration and tests
+
+- Integrated the existing `main` vision classifier and multimodal tests from `b4c3bc145` into `ved`. The authenticated path uses that classifier with local inventory, access checks and the shared queue. The old standalone streaming path stays disabled.
+- Converted routing tests to run with the Python standard library. Added tests for model access, queue cancellation, memory limits, offline configuration, private network boundaries, file inputs, mixed PDF pages, OCR, exports and safe links.
+- Added `scripts/test-local.py` for isolated real-model, browser, gateway, HTTPS and Docker tests, including role changes, cookie binding, grant revocation, cross-account access denial, two tabs and chat history after switching models. Added `scripts/test-sandbox.py` for browser code execution, file handling, network isolation, packages, timeouts and cleanup.
+- Updated the main README, setup guides, architecture, security guidance and [offline operator guide](docs/OFFLINE.md). The development checkout and GitHub contain application source and test fixtures. Production data and optional model binaries stay outside version control.
