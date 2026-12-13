@@ -1,13 +1,11 @@
 import site
 from datetime import datetime
 from html import escape
-from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List
 
 from fpdf import FPDF
-from markdown import markdown
-from open_webui.env import FONTS_DIR, OPEN_WEBUI_DIR
+from open_webui.env import FONTS_DIR
 from open_webui.models.chats import ChatTitleMessagesForm
 
 
@@ -27,30 +25,27 @@ class PDFGenerator:
         self.messages_html = None
         self.form_data = form_data
 
-        self.css = (OPEN_WEBUI_DIR / 'static/assets/pdf-style.css').read_text(encoding='utf-8')
-
     def format_timestamp(self, timestamp: float) -> str:
         """Convert a UNIX timestamp to a formatted date string."""
         try:
             date_time = datetime.fromtimestamp(timestamp)
             return date_time.strftime('%Y-%m-%d, %H:%M:%S')
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OSError, OverflowError):
             # Log the error if necessary
             return ''
 
     def _build_html_message(self, message: Dict[str, Any]) -> str:
         """Build HTML for a single message."""
-        role = escape(message.get('role', 'user'))
-        content = escape(message.get('content', ''))
+        role = escape(str(message.get('role') or 'user'))
+        content = message.get('content') or ''
+        if isinstance(content, list):
+            content = '\n'.join(str(part.get('text') or '') for part in content if isinstance(part, dict))
+        content = escape(str(content))
         timestamp = message.get('timestamp')
 
-        model = escape((message.get('model') or '') if role == 'assistant' else '')
+        model = escape(str(message.get('model') or '') if role == 'assistant' else '')
 
         date_str = escape(self.format_timestamp(timestamp) if timestamp else '')
-
-        # extends pymdownx extension to convert markdown to html.
-        # - https://facelessuser.github.io/pymdown-extensions/usage_notes/
-        # html_content = markdown(content, extensions=["pymdownx.extra"])
 
         content = content.replace('\n', '<br/>')
         html_message = f"""

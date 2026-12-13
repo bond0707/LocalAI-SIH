@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from open_webui.local_sessions import LoginSessions, cookie_for_hint, session_hint
 from open_webui.retrieval.loaders import local_ocr
+from open_webui.retrieval.loaders.main import Loader
 from open_webui.utils.local_exports import ExportForm, render_export
 from open_webui.utils.local_inputs import chat_file_references, check_image
 
@@ -153,3 +155,72 @@ class ExportTests(unittest.TestCase):
         for fmt, text in [('other', 'ok'), ('docx', ''), ('xlsx', 'a' * 100001)]:
             with self.assertRaises(ValidationError):
                 ExportForm(format=fmt, content=text)
+
+
+class DocumentReaderTests(unittest.TestCase):
+    def read(self, name, content):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, name)
+            path.write_bytes(content)
+            return Loader().load(name, None, str(path))
+
+    def test_export_round_trip(self):
+        for ext in ('docx', 'xlsx', 'pptx'):
+            with self.subTest(ext=ext):
+                raw = render_export(ExportForm(format=ext, content=ExportTests.sample))
+                docs = self.read('sample.' + ext, raw)
+                text = '\n'.join(doc.page_content for doc in docs)
+                self.assertIn('Normal', text)
+                self.assertIn('5', text)
+                self.assertIn('7', text)
+                self.assertNotIn('=SUM(', text)
+                self.assertEqual(docs[0].metadata['source'], 'sample.' + ext)
+
+    def test_spreadsheet_uses_cached_values_only(self):
+        book = openpyxl.Workbook()
+        book.active.append(['Asset', 'Inspection', 'Calculation'])
+        book.active.append(['Pump', '402', '=2+2'])
+        book.active['A2'].hyperlink = 'https://outside.invalid/file'
+        book.create_sheet('hidden').sheet_state = 'hidden'
+        book['hidden']['A1'] = 'Do not index this test value'
+        file = io.BytesIO()
+        book.save(file)
+        text = self.read('input.xlsx', file.getvalue())[0].page_content
+        self.assertIn('Pump | 402', text)
+        self.assertNotIn('=2+2', text)
+        self.assertNotIn('outside.invalid', text)
+        self.assertNotIn('Do not index', text)
+
+    def test_csv_and_unicode(self):
+        self.assertIn('402 | hello', self.read('input.csv', b'id;name\n402;hello')[0].page_content)
+        for enc in ('utf-8-sig', 'utf-16'):
+            text = 'निरीक्षण 402'
+            self.assertEqual(text, self.read('note.txt', text.encode(enc))[0].page_content)
+        self.assertEqual('Text', self.read('note.html', b'<p>Text</p><script>ignored()</script>')[0].page_content)
+
+    def test_document_limits(self):
+        with self.assertRaisesRegex(ValueError, 'spreadsheet or CSV'):
+            self.read('note.csv', b'column,' * 260)
+        with self.assertRaisesRegex(ValueError, 'Unsupported binary'):
+            self.read('note.bin', b'\x00\x01')
+        with self.assertRaisesRegex(ValueError, 'Unreadable'):
+            self.read('note.docx', b'broken')
+        with self.assertRaisesRegex(ValueError, 'locally'):
+            self.read('legacy.doc', b'old')
+        for name, data in [
+            ('word/document.xml', b'<!DOCTYPE a><a/>'),
+            ('../part', b'x'),
+            ('word/document.xml', b'x' * 51),
+        ]:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr(name, data)
+            with self.assertRaises(ValueError):
+                self.read('note.docx', buf.getvalue())
+
+    def test_expansion_limit(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr('word/document.xml', b'x' * (10 * 1024 * 1024 + 1))
+        with self.assertRaisesRegex(ValueError, 'decompressed size'):
+            self.read('note.docx', buf.getvalue())

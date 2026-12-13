@@ -415,6 +415,95 @@ def test_sessions(base, member):
     print('PASS cookie binding, socket disconnect, logout replay denial and password reset across sessions')
 
 
+def test_documents(admin, member):
+    """Round-trip local exports and test granting and withdrawing knowledge access."""
+
+    def upload(owner, name, raw, mime):
+        result = expect(
+            owner.post('/api/v1/files/?process=true&process_in_background=false', files={'file': (name, raw, mime)})
+        )
+        record = expect(owner.get('/api/v1/files/' + result['id']))
+        assert record['data']['status'] == 'completed', (name, record.get('data'))
+        return record
+
+    def query(client, collection, status=200):
+        response = client.post(
+            '/api/v1/retrieval/query/doc',
+            json={
+                'collection_name': collection,
+                'query': 'Pump inspection',
+                'hybrid': False,
+            },
+        )
+        result = expect(response, status)
+        if status == 200:
+            assert '402' in str(result['documents']), (collection, result)
+
+    pdf = member.post(
+        '/api/v1/utils/pdf',
+        json={
+            'title': 'Inspection <example>',
+            'messages': [
+                {'role': 'user', 'content': [{'type': 'text', 'text': 'Inspection summary'}]},
+                {'role': 'assistant', 'content': 'Pump 402 <img src="https://outside.invalid/sample.png">'},
+            ],
+        },
+    )
+    assert pdf.status_code == 200 and pdf.content.startswith(b'%PDF'), pdf.text[:160]
+    record = upload(member, 'transcript.pdf', pdf.content, 'application/pdf')
+    query(member, 'file-' + record['id'])
+    print('PASS PDF transcript download and local text indexing')
+    report = '# Test inspection\n\n| Item | Tag |\n|---|---|\n|Pump|402|\n|Valve|912|\n'
+    for ext in ('docx', 'pptx', 'xlsx'):
+        output = member.post('/api/v1/utils/export', json={'format': ext, 'content': report})
+        assert output.status_code == 200, output.status_code
+        record = upload(member, 'report.' + ext, output.content, output.headers['content-type'])
+        query(member, 'file-' + record['id'])
+        query(admin, 'file-' + record['id'], 403)
+    record = upload(member, 'log.csv', b'Item,Tag\nPump,402\n', 'text/csv')
+    query(member, 'file-' + record['id'])
+    expect(
+        member.post(
+            '/api/v1/retrieval/query/doc', json={'collection_name': 'file-' + record['id'], 'query': 'tag', 'k': 100000}
+        ),
+        422,
+    )
+    print('PASS Office exports uploaded and searched, CSV, private indexes and query limits')
+
+    record = upload(admin, 'inspection.pdf', scan_image('PDF'), 'application/pdf')
+    query(admin, 'file-' + record['id'])
+    base = '/api/v1/knowledge/'
+    knowledge = expect(
+        admin.post(
+            base + 'create',
+            json={'name': 'Local test collection', 'description': 'Synthetic only', 'access_grants': []},
+        )
+    )
+    key = knowledge['id']
+    expect(admin.post(base + key + '/file/add', json={'file_id': record['id']}))
+    query(admin, key)
+    query(member, key, 403)
+    # A denied attempt to add one's own file to another collection must not
+    # invalidate that user's original file, index or status.
+    local_record = upload(member, 'sample.txt', b'Pump 402 test sheet.', 'text/plain')
+    expect(
+        member.post('/api/v1/retrieval/process/file', json={'collection_name': key, 'file_id': local_record['id']}), 403
+    )
+    still_valid = expect(member.get('/api/v1/files/' + local_record['id']))
+    assert still_valid['data']['status'] == 'completed' and still_valid['hash'] == local_record['hash']
+    query(member, 'file-' + local_record['id'])
+    uid = expect(member.get('/api/v1/auths/'))['id']
+    acl = [{'principal_type': 'user', 'principal_id': uid, 'permission': 'read'}]
+    expect(admin.post(base + key + '/access/update', json={'access_grants': acl}))
+    query(member, key)
+    assert member.get('/api/v1/files/' + record['id'] + '/content').status_code == 200
+    assert member.delete('/api/v1/files/' + record['id']).status_code in {403, 404}
+    expect(admin.post(base + key + '/access/update', json={'access_grants': []}))
+    query(member, key, 403)
+    assert member.get('/api/v1/files/' + record['id'] + '/content').status_code in {403, 404}
+    print('PASS scanned PDF indexed, shared read-only knowledge, revocation and file isolation')
+
+
 def test_api(base, vision=None):
     def client():
         return httpx.Client(base_url=base, timeout=180, trust_env=False, follow_redirects=False)
@@ -585,6 +674,7 @@ def test_api(base, vision=None):
         ]:
             expect(admin.post('/api/chat/completions', json={**body, **payload}), status)
         print('PASS private chat and file ownership, local extraction, embeddings and attachment boundaries')
+        test_documents(admin, member)
         expect(admin.post('/api/models/share', json={'model': CHAT, 'shared': False}))
         expect(member.post('/api/chat/completions', json=body), 404)
         assert not expect(member.get('/api/models'))['data']

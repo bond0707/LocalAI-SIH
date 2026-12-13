@@ -3,35 +3,20 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import operator
 import os
 import re
-import time
-from typing import Awaitable, Optional, Union
-from urllib.parse import quote
+from typing import Any, Optional, Sequence
 
-import aiohttp
-import requests
-from huggingface_hub import snapshot_download
 from langchain_classic.retrievers import (
     ContextualCompressionRetriever,
     EnsembleRetriever,
 )
 from langchain_community.retrievers import BM25Retriever
-from langchain_core.documents import Document
-from open_webui.config import (
-    RAG_EMBEDDING_CONTENT_PREFIX,
-    RAG_EMBEDDING_PREFIX_FIELD_NAME,
-    RAG_EMBEDDING_QUERY_PREFIX,
-    VECTOR_DB,
-)
-from open_webui.constants import ERROR_MESSAGES
-from open_webui.env import (
-    AIOHTTP_CLIENT_ALLOW_REDIRECTS,
-    AIOHTTP_CLIENT_SESSION_SSL,
-    AIOHTTP_CLIENT_TIMEOUT,
-    ENABLE_FORWARD_USER_INFO_HEADERS,
-    OFFLINE_MODE,
-)
+from langchain_core.callbacks import CallbackManagerForRetrieverRun, Callbacks
+from langchain_core.documents import BaseDocumentCompressor, Document
+from langchain_core.retrievers import BaseRetriever
+from open_webui.config import RAG_EMBEDDING_CONTENT_PREFIX, RAG_EMBEDDING_PREFIX_FIELD_NAME, RAG_EMBEDDING_QUERY_PREFIX
 from open_webui.models.access_grants import AccessGrants
 from open_webui.models.chats import Chats
 from open_webui.models.files import Files
@@ -40,191 +25,14 @@ from open_webui.models.knowledge import Knowledges
 from open_webui.models.notes import Notes
 from open_webui.models.config import Config
 from open_webui.models.users import UserModel
-from open_webui.retrieval.loaders.youtube import YoutubeLoader
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
 from open_webui.retrieval.vector.factory import VECTOR_DB_CLIENT
 from open_webui.retrieval.vector.main import GetResult, SearchResult
-from open_webui.retrieval.web.utils import get_web_loader
 from open_webui.utils.access_control.files import get_owner_accessible_folder_files, has_access_to_file
 from open_webui.utils.access_control.folders import has_folder_access
-from open_webui.utils.headers import get_json_bearer_headers, include_user_info_headers
 from open_webui.utils.misc import get_content_from_message, get_message_list
 
 log = logging.getLogger(__name__)
-
-
-from typing import Any
-
-from langchain_core.callbacks import CallbackManagerForRetrieverRun
-from langchain_core.retrievers import BaseRetriever
-
-
-def is_youtube_url(url: str) -> bool:
-    youtube_regex = r'^(https?://)?(www\.)?(youtube\.com|youtu\.be)/.+$'
-    return re.match(youtube_regex, url) is not None
-
-
-LOADER_CONFIG_KEYS = {
-    'file_max_size': 'rag.file.max_size',
-    'youtube_language': 'rag.youtube_loader_language',
-    'youtube_proxy_url': 'rag.youtube_loader_proxy_url',
-    'web_loader_ssl_verification': 'web.loader.ssl_verification',
-    'web_loader_concurrent_requests': 'web.loader.concurrent_requests',
-    'web_search_trust_env': 'web.search.trust_env',
-    'web_loader_engine': 'web.loader.engine',
-    'web_loader_timeout': 'web.loader.timeout',
-    'playwright_ws_url': 'web.loader.playwright_ws_url',
-    'playwright_timeout': 'web.loader.playwright_timeout',
-    'firecrawl_api_key': 'web.loader.firecrawl_api_key',
-    'firecrawl_api_url': 'web.loader.firecrawl_api_url',
-    'firecrawl_timeout': 'web.loader.firecrawl_timeout',
-    'tavily_api_key': 'web.search.tavily_api_key',
-    'tavily_extract_depth': 'web.search.tavily_extract_depth',
-    'microsoft_web_iq_api_base_url': 'web.search.microsoft_web_iq_api_base_url',
-    'microsoft_web_iq_api_key': 'web.search.microsoft_web_iq_api_key',
-    'microsoft_web_iq_language': 'web.search.microsoft_web_iq_language',
-    'external_web_loader_url': 'web.loader.external_web_loader_url',
-    'external_web_loader_api_key': 'web.loader.external_web_loader_api_key',
-    'CONTENT_EXTRACTION_ENGINE': 'rag.content_extraction_engine',
-    'DATALAB_MARKER_API_KEY': 'rag.datalab_marker_api_key',
-    'DATALAB_MARKER_API_BASE_URL': 'rag.datalab_marker_api_base_url',
-    'DATALAB_MARKER_ADDITIONAL_CONFIG': 'rag.datalab_marker_additional_config',
-    'DATALAB_MARKER_SKIP_CACHE': 'rag.datalab_marker_skip_cache',
-    'DATALAB_MARKER_FORCE_OCR': 'rag.datalab_marker_force_ocr',
-    'DATALAB_MARKER_PAGINATE': 'rag.datalab_marker_paginate',
-    'DATALAB_MARKER_STRIP_EXISTING_OCR': 'rag.datalab_marker_strip_existing_ocr',
-    'DATALAB_MARKER_DISABLE_IMAGE_EXTRACTION': 'rag.datalab_marker_disable_image_extraction',
-    'DATALAB_MARKER_FORMAT_LINES': 'rag.datalab_marker_format_lines',
-    'DATALAB_MARKER_USE_LLM': 'rag.datalab_marker_use_llm',
-    'DATALAB_MARKER_OUTPUT_FORMAT': 'rag.datalab_marker_output_format',
-    'EXTERNAL_DOCUMENT_LOADER_URL': 'rag.external_document_loader_url',
-    'EXTERNAL_DOCUMENT_LOADER_API_KEY': 'rag.external_document_loader_api_key',
-    'EXTERNAL_DOCUMENT_LOADER_HEADERS': 'rag.external_document_loader_headers',
-    'TIKA_SERVER_URL': 'rag.tika_server_url',
-    'TIKA_SERVER_VERSION': 'rag.tika_server_version',
-    'DOCLING_SERVER_URL': 'rag.docling_server_url',
-    'DOCLING_API_KEY': 'rag.docling_api_key',
-    'DOCLING_PARAMS': 'rag.docling_params',
-    'PDF_EXTRACT_IMAGES': 'rag.pdf_extract_images',
-    'PDF_LOADER_MODE': 'rag.pdf_loader_mode',
-    'DOCUMENT_INTELLIGENCE_ENDPOINT': 'rag.document_intelligence_endpoint',
-    'DOCUMENT_INTELLIGENCE_KEY': 'rag.document_intelligence_key',
-    'DOCUMENT_INTELLIGENCE_MODEL': 'rag.document_intelligence_model',
-    'MISTRAL_OCR_API_BASE_URL': 'rag.mistral_ocr_api_base_url',
-    'MISTRAL_OCR_API_KEY': 'rag.mistral_ocr_api_key',
-    'MISTRAL_OCR_USE_BASE64': 'rag.mistral_ocr_use_base64',
-    'PADDLEOCR_VL_BASE_URL': 'rag.paddleocr_vl_base_url',
-    'PADDLEOCR_VL_TOKEN': 'rag.paddleocr_vl_token',
-    'MINERU_API_MODE': 'rag.mineru_api_mode',
-    'MINERU_API_URL': 'rag.mineru_api_url',
-    'MINERU_API_KEY': 'rag.mineru_api_key',
-    'MINERU_API_TIMEOUT': 'rag.mineru_api_timeout',
-    'MINERU_PARAMS': 'rag.mineru_params',
-    'MINERU_FILE_EXTENSIONS': 'rag.mineru_file_extensions',
-}
-
-
-async def get_loader_config():
-    values = await Config.get_many(*LOADER_CONFIG_KEYS.values())
-    return {name: values.get(key) for name, key in LOADER_CONFIG_KEYS.items()}
-
-
-def get_loader(request, url: str, config: dict):
-    if is_youtube_url(url):
-        return YoutubeLoader(
-            url,
-            language=config.get('youtube_language'),
-            proxy_url=config.get('youtube_proxy_url'),
-        )
-    return get_web_loader(
-        url,
-        verify_ssl=config.get('web_loader_ssl_verification'),
-        requests_per_second=config.get('web_loader_concurrent_requests'),
-        trust_env=config.get('web_search_trust_env'),
-        loader_config=config,
-    )
-
-
-def build_loader_from_config(request, config: dict):
-    """Build a Loader instance with the admin's configured extraction engine settings."""
-    from open_webui.retrieval.loaders.main import Loader
-
-    loader_config = {key: config.get(key) for key in LOADER_CONFIG_KEYS if key.isupper()}
-    loader_config['FILE_MAX_SIZE'] = config.get('file_max_size')
-    return Loader(
-        engine=loader_config['CONTENT_EXTRACTION_ENGINE'],
-        **{key: value for key, value in loader_config.items() if key != 'CONTENT_EXTRACTION_ENGINE'},
-    )
-
-
-def _extract_text_from_binary_response(
-    request, response: requests.Response, url: str, loader_config: dict
-) -> tuple[str, list]:
-    """Download response body to a temp file and extract text using the Loader pipeline."""
-    import mimetypes
-    import tempfile
-    import urllib.parse
-
-    content_type = response.headers.get('Content-Type', '').split(';')[0].strip()
-
-    # Derive filename from URL path, falling back to Content-Disposition or mime guess
-    url_path = urllib.parse.urlparse(url).path
-    filename = os.path.basename(url_path) if url_path else ''
-
-    if not filename or '.' not in filename:
-        # Try Content-Disposition header
-        cd = response.headers.get('Content-Disposition', '')
-        if 'filename=' in cd:
-            filename = cd.split('filename=')[-1].strip('"\'')
-
-    if not filename or '.' not in filename:
-        ext = mimetypes.guess_extension(content_type) or ''
-        filename = f'download{ext}'
-
-    suffix = '.' + filename.split('.')[-1].lower() if '.' in filename else ''
-
-    max_size = loader_config.get('file_max_size')
-    max_bytes = int(max_size) * 1024 * 1024 if max_size else 0
-
-    tmp_fd, tmp_path = tempfile.mkstemp(suffix=suffix)
-    try:
-        downloaded = 0
-        # Stream to disk; response.content buffers the whole body in memory first.
-        with os.fdopen(tmp_fd, 'wb') as tmp:
-            for chunk in response.iter_content(64 * 1024):
-                downloaded += len(chunk)
-                if max_bytes and downloaded > max_bytes:
-                    raise ValueError(ERROR_MESSAGES.FILE_TOO_LARGE(size=f'{max_size} MB'))
-                tmp.write(chunk)
-
-        loader = build_loader_from_config(request, loader_config)
-        docs = loader.load(filename, content_type, tmp_path)
-        for doc in docs:
-            doc.metadata['source'] = url
-        content = ' '.join([doc.page_content for doc in docs])
-        return content, docs
-    finally:
-        os.remove(tmp_path)
-
-
-TEXT_APPLICATION_CONTENT_TYPES = {
-    'application/javascript',
-    'application/json',
-    'application/xml',
-    'application/x-javascript',
-}
-
-
-def _is_text_content_type(content_type: str) -> bool:
-    """Return True if the content type should be handled by the web loader."""
-    ct = content_type.split(';')[0].strip().lower()
-    if not ct:
-        return True
-    if ct.startswith('text/'):
-        return True
-    if ct in TEXT_APPLICATION_CONTENT_TYPES:
-        return True
-    return ct.endswith(('+xml', '+json'))
 
 
 async def get_content_from_url(request, url: str) -> str:
@@ -819,337 +627,42 @@ async def query_collection_with_hybrid_search(
     return merge_and_sort_query_results(results, k=k)
 
 
-def generate_openai_batch_embeddings(
-    model: str,
-    texts: list[str],
-    url: str = 'https://api.openai.com/v1',
-    key: str = '',
-    prefix: str = None,
-    user: UserModel = None,
-) -> list[list[float]]:
-    log.debug('generate_openai_batch_embeddings:model %s batch size: %s', model, len(texts))
-    json_data = {'input': texts, 'model': model}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        json_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+async def local_embeddings(query: str | list[str], prefix: str | None = None, user: UserModel | None = None):
+    """Embed on the same loopback runner and queue used by chat.
 
-    headers = get_json_bearer_headers(key)
-    if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-        headers = include_user_info_headers(headers, user)
-
-    r = requests.post(
-        f'{url}/embeddings',
-        headers=headers,
-        json=json_data,
-    )
-    r.raise_for_status()
-    data = r.json()
-    if 'data' in data:
-        return [elem['embedding'] for elem in data['data']]
-    else:
-        raise ValueError("Unexpected OpenAI embeddings response: missing 'data' key")
-
-
-async def agenerate_openai_batch_embeddings(
-    model: str,
-    texts: list[str],
-    url: str = 'https://api.openai.com/v1',
-    key: str = '',
-    prefix: str = None,
-    user: UserModel = None,
-) -> list[list[float]]:
-    log.debug('agenerate_openai_batch_embeddings:model %s batch size: %s', model, len(texts))
-    form_data = {'input': texts, 'model': model}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        form_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
-
-    headers = get_json_bearer_headers(key)
-    if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-        headers = include_user_info_headers(headers, user)
-
-    async with aiohttp.ClientSession(
-        trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
-    ) as session:
-        async with session.post(
-            f'{url}/embeddings',
-            headers=headers,
-            json=form_data,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-        ) as r:
-            r.raise_for_status()
-            data = await r.json()
-            if 'data' in data:
-                return [item['embedding'] for item in data['data']]
-            else:
-                raise ValueError("Unexpected OpenAI embeddings response: missing 'data' key")
-
-
-def generate_azure_openai_batch_embeddings(
-    model: str,
-    texts: list[str],
-    url: str,
-    key: str = '',
-    version: str = '',
-    prefix: str = None,
-    user: UserModel = None,
-) -> list[list[float]]:
-    log.debug('generate_azure_openai_batch_embeddings:deployment %s batch size: %s', model, len(texts))
-    json_data = {'input': texts}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        json_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
-
-    url = f'{url}/openai/deployments/{model}/embeddings?api-version={version}'
-
-    for _ in range(5):
-        headers = {
-            'Content-Type': 'application/json',
-            'api-key': key,
-        }
-        if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-            headers = include_user_info_headers(headers, user)
-
-        r = requests.post(
-            url,
-            headers=headers,
-            json=json_data,
-        )
-        if r.status_code == 429:
-            retry = float(r.headers.get('Retry-After', '1'))
-            time.sleep(retry)
-            continue
-        r.raise_for_status()
-        data = r.json()
-        if 'data' in data:
-            return [elem['embedding'] for elem in data['data']]
-        else:
-            raise ValueError("Unexpected Azure OpenAI embeddings response: missing 'data' key")
-    raise Exception('Azure OpenAI embedding request failed: max retries (429) exceeded')
-
-
-async def agenerate_azure_openai_batch_embeddings(
-    model: str,
-    texts: list[str],
-    url: str,
-    key: str = '',
-    version: str = '',
-    prefix: str = None,
-    user: UserModel = None,
-) -> list[list[float]]:
-    log.debug('agenerate_azure_openai_batch_embeddings:deployment %s batch size: %s', model, len(texts))
-    form_data = {'input': texts}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        form_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
-
-    full_url = f'{url}/openai/deployments/{model}/embeddings?api-version={version}'
-
-    headers = {
-        'Content-Type': 'application/json',
-        'api-key': key,
-    }
-    if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-        headers = include_user_info_headers(headers, user)
-
-    async with aiohttp.ClientSession(
-        trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
-    ) as session:
-        async with session.post(
-            full_url,
-            headers=headers,
-            json=form_data,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-        ) as r:
-            r.raise_for_status()
-            data = await r.json()
-            if 'data' in data:
-                return [item['embedding'] for item in data['data']]
-            else:
-                raise ValueError("Unexpected Azure OpenAI embeddings response: missing 'data' key")
-
-
-async def agenerate_ollama_batch_embeddings(
-    model: str,
-    texts: list[str],
-    url: str,
-    key: str = '',
-    prefix: str = None,
-    user: UserModel = None,
-) -> list[list[float]]:
+    Release the slot after each batch so a large document cannot starve
+    another user's interactive chat. Never use a provider key or remote fallback.
+    """
     from open_webui import local_models
 
-    if url.rstrip('/') != local_models.endpoint() or key:
-        raise ValueError('Only the local embedding engine is available.')
-    form = {'input': texts, 'model': model, 'truncate': True, 'keep_alive': local_models.IDLE}
-    if RAG_EMBEDDING_PREFIX_FIELD_NAME == 'prefix' and isinstance(prefix, str):
-        form['prefix'] = prefix
-    release = await local_models.queue.enter(user.id if user else 'local-index')
-    try:
-        async with local_models.client() as session:
-            await local_models.installed(session, model, 'embedding')
-            result = await local_models._read(session, '/api/embed', form, timeout=180)
-            if len(result.get('embeddings', [])) != len(texts):
-                raise ValueError('Unexpected local embedding count.')
-            return result['embeddings']
-    finally:
-        release()
-
-
-def get_embedding_function(
-    embedding_engine,
-    embedding_model,
-    embedding_function,
-    url,
-    key,
-    embedding_batch_size,
-    azure_api_version=None,
-    enable_async=True,
-    concurrent_requests=0,
-) -> Awaitable:
-    if embedding_engine == '':
-        # Sentence transformers: CPU-bound sync operation
-        async def async_embedding_function(query, prefix=None, user=None):
-            # Deferred so a missing local model degrades RAG instead of crashing boot.
-            if embedding_function is None:
-                raise ValueError(
-                    'No embedding model is loaded. Set RAG_EMBEDDING_MODEL to a valid '
-                    'SentenceTransformer model name, or configure an external '
-                    'RAG_EMBEDDING_ENGINE (ollama, openai, azure_openai).'
-                )
-            return await asyncio.to_thread(
-                (
-                    lambda query, prefix=None: embedding_function.encode(
-                        query,
-                        batch_size=int(embedding_batch_size),
-                        **({'prompt': prefix} if prefix else {}),
-                    ).tolist()
-                ),
-                query,
-                prefix,
-            )
-
-        return async_embedding_function
-    elif embedding_engine in ['ollama', 'openai', 'azure_openai']:
-        embedding_function = lambda query, prefix=None, user=None: generate_embeddings(
-            engine=embedding_engine,
-            model=embedding_model,
-            text=query,
-            prefix=prefix,
-            url=url,
-            key=key,
-            user=user,
-            azure_api_version=azure_api_version,
-        )
-
-        async def async_embedding_function(query, prefix=None, user=None):
-            if isinstance(query, list):
-                # Create batches
-                batches = [query[i : i + embedding_batch_size] for i in range(0, len(query), embedding_batch_size)]
-
-                if enable_async:
-                    log.debug('generate_multiple_async: Processing %s batches in parallel', len(batches))
-                    # Use semaphore to limit concurrent embedding API requests
-                    # 0 = unlimited (no semaphore)
-                    if concurrent_requests:
-                        semaphore = asyncio.Semaphore(concurrent_requests)
-
-                        async def generate_batch_with_semaphore(batch):
-                            async with semaphore:
-                                return await embedding_function(batch, prefix=prefix, user=user)
-
-                        tasks = [generate_batch_with_semaphore(batch) for batch in batches]
-                    else:
-                        tasks = [embedding_function(batch, prefix=prefix, user=user) for batch in batches]
-                    batch_results = await asyncio.gather(*tasks)
-                else:
-                    log.debug('generate_multiple_async: Processing %s batches sequentially', len(batches))
-                    batch_results = []
-                    for batch in batches:
-                        batch_results.append(await embedding_function(batch, prefix=prefix, user=user))
-
-                # Flatten results — raise if any batch failed
-                embeddings = []
-                for i, batch_embeddings in enumerate(batch_results):
-                    if batch_embeddings is None:
-                        raise Exception(f'Embedding generation failed for batch {i + 1}/{len(batches)}')
-                    embeddings.extend(batch_embeddings)
-
-                log.debug(
-                    'generate_multiple_async: Generated %s embeddings from %s parallel batches',
-                    len(embeddings),
-                    len(batches),
-                )
-                return embeddings
-            else:
-                return await embedding_function(query, prefix, user)
-
-        return async_embedding_function
-    else:
-        raise ValueError(f'Unknown embedding engine: {embedding_engine}')
-
-
-async def generate_embeddings(
-    engine: str,
-    model: str,
-    text: Union[str, list[str]],
-    prefix: Union[str, None] = None,
-    **kwargs,
-):
-    url = kwargs.get('url', '')
-    key = kwargs.get('key', '')
-    user = kwargs.get('user')
-
+    single = isinstance(query, str)
+    values = [query] if single else query
+    if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+        raise ValueError('Expected text for local search.')
+    if not values:
+        return []
     if prefix is not None and RAG_EMBEDDING_PREFIX_FIELD_NAME is None:
-        if isinstance(text, list):
-            text = [f'{prefix}{text_element}' for text_element in text]
-        else:
-            text = f'{prefix}{text}'
+        values = [f'{prefix}{text}' for text in values]
 
-    if engine == 'ollama':
-        embeddings = await agenerate_ollama_batch_embeddings(
-            **{
-                'model': model,
-                'texts': text if isinstance(text, list) else [text],
-                'url': url,
-                'key': key,
-                'prefix': prefix,
-                'user': user,
-            }
-        )
-        if embeddings is None:
-            return None
-        return embeddings[0] if isinstance(text, str) else embeddings
-    elif engine == 'openai':
-        embeddings = await agenerate_openai_batch_embeddings(
-            model, text if isinstance(text, list) else [text], url, key, prefix, user
-        )
-        if embeddings is None:
-            return None
-        return embeddings[0] if isinstance(text, str) else embeddings
-    elif engine == 'azure_openai':
-        azure_api_version = kwargs.get('azure_api_version', '')
-        embeddings = await agenerate_azure_openai_batch_embeddings(
-            model,
-            text if isinstance(text, list) else [text],
-            url,
-            key,
-            azure_api_version,
-            prefix,
-            user,
-        )
-        if embeddings is None:
-            return None
-        return embeddings[0] if isinstance(text, str) else embeddings
-
-
-def get_reranking_function(reranking_engine, reranking_model, reranking_function, reranking_batch_size=32):
-    if reranking_function is None:
-        return None
-    if reranking_engine == 'external':
-        return lambda query, documents, user=None: reranking_function.predict(
-            [(query, doc.page_content) for doc in documents], user=user
-        )
-    else:
-        return lambda query, documents, user=None: reranking_function.predict(
-            [(query, doc.page_content) for doc in documents], batch_size=int(reranking_batch_size)
-        )
+    model = os.environ['RAG_EMBEDDING_MODEL']
+    batch_size = 8
+    embeddings = []
+    async with local_models.client() as session:
+        await local_models.installed(session, model, 'embedding')
+        for start in range(0, len(values), batch_size):
+            texts = values[start : start + batch_size]
+            form = {'input': texts, 'model': model, 'truncate': True, 'keep_alive': local_models.IDLE}
+            if RAG_EMBEDDING_PREFIX_FIELD_NAME == 'prefix' and isinstance(prefix, str):
+                form['prefix'] = prefix
+            release = await local_models.queue.enter(user.id if user else 'local-index')
+            try:
+                result = await local_models._read(session, '/api/embed', form, timeout=180)
+                if len(result.get('embeddings', [])) != len(texts):
+                    raise ValueError('Unexpected local embedding count.')
+                embeddings.extend(result['embeddings'])
+            finally:
+                release()
+    return embeddings[0] if single else embeddings
 
 
 # UUIDs, SHA-256 digests, and prefixed variants thereof all fit [A-Za-z0-9_-].
@@ -1336,9 +849,9 @@ async def get_sources_from_items(
                 files = await Knowledges.get_files_by_id(knowledge.id)
                 query_result = {
                     'documents': [[(file.data or {}).get('content', '') for file in files]],
-                    'metadatas': [[
-                        {'file_id': file.id, 'name': file.filename, 'source': file.filename} for file in files
-                    ]],
+                    'metadatas': [
+                        [{'file_id': file.id, 'name': file.filename, 'source': file.filename} for file in files]
+                    ],
                 }
             else:
                 # The canonical local index alone is authoritative. Ignore
@@ -1400,52 +913,6 @@ async def get_sources_from_items(
         except Exception as e:
             log.exception(e)
     return sources
-
-
-def get_model_path(model: str, update_model: bool = False):
-    # Construct huggingface_hub kwargs with local_files_only to return the snapshot path
-    cache_dir = os.getenv('SENTENCE_TRANSFORMERS_HOME')
-
-    local_files_only = not update_model
-
-    if OFFLINE_MODE:
-        local_files_only = True
-
-    snapshot_kwargs = {
-        'cache_dir': cache_dir,
-        'local_files_only': local_files_only,
-    }
-
-    log.debug('model: %s', model)
-    log.debug('snapshot_kwargs: %s', snapshot_kwargs)
-
-    # Inspiration from upstream sentence_transformers
-    if os.path.exists(model) or ('\\' in model or model.count('/') > 1) and local_files_only:
-        # If fully qualified path exists, return input, else set repo_id
-        return model
-    elif '/' not in model:
-        # Set valid repo_id for model short-name
-        model = 'sentence-transformers' + '/' + model
-
-    snapshot_kwargs['repo_id'] = model
-
-    # Attempt to query the huggingface_hub library to determine the local path and/or to update
-    try:
-        model_repo_path = snapshot_download(**snapshot_kwargs)
-        log.debug('model_repo_path: %s', model_repo_path)
-        return model_repo_path
-    except Exception as e:
-        log.exception(f'Cannot determine model snapshot path: {e}')
-        if OFFLINE_MODE:
-            raise
-        return model
-
-
-import operator
-from typing import Optional, Sequence
-
-from langchain_core.callbacks import Callbacks
-from langchain_core.documents import BaseDocumentCompressor, Document
 
 
 class RerankCompressor(BaseDocumentCompressor):

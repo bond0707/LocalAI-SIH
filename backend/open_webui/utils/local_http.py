@@ -22,7 +22,7 @@ UNAVAILABLE = re.compile(
     r'pipelines|images|terminals|functions|automations|scim|audio|tools|channels|evaluations|'
     r'auths/(?:ldap|oauth|api_key|admin/config/(?:ldap|oauth))|users/[^/]+/oauth|'
     r'configs/(?:import|export|namespace|oauth|connections|tool_servers|terminal_servers|code_execution|subagents)|'
-    r'retrieval/(?:process/(?:url|web|youtube)|embedding|config)|'
+    r'retrieval/(?:process/(?:url|web|youtube|text|files/batch)|embedding|config|delete)|'
     r'utils/(?:code/execute|db/download)|chats/(?:share|shared|all/db|stats/export|list/user|[^/]+/clone/shared)'
     r'))(?:/|$)'
 )

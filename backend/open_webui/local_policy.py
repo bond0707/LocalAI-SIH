@@ -247,6 +247,7 @@ def fixed_settings() -> dict:
             '{{CONTEXT}}\n\nQuestion: '
         ),
         'rag.text_splitter': '',
+        'rag.bypass_embedding_and_retrieval': False,
         'rag.tokenizer_model': '',
         'code_execution.engine': 'pyodide',
         'code_interpreter.engine': 'pyodide',
