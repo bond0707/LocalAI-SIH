@@ -178,23 +178,8 @@ def save_docs_to_vector_db(
     add: bool = False,
     user=None,
 ) -> bool:
-    def _get_docs_info(docs: list[Document]) -> str:
-        docs_info = set()
-
-        # Trying to select relevant metadata identifying the document.
-        for doc in docs:
-            metadata = getattr(doc, 'metadata', {})
-            doc_name = metadata.get('name', '')
-            if not doc_name:
-                doc_name = metadata.get('title', '')
-            if not doc_name:
-                doc_name = metadata.get('source', '')
-            if doc_name:
-                docs_info.add(doc_name)
-
-        return ', '.join(docs_info)
-
-    log.debug('save_docs_to_vector_db: document %s %s', _get_docs_info(docs), collection_name)
+    # Keep titles, filenames and document metadata out of service logs.
+    log.debug('Preparing %d documents for indexing', len(docs))
 
     # Check if entries with the same hash (metadata.hash) already exist
     if metadata and 'hash' in metadata:
@@ -436,7 +421,7 @@ async def process_file(
                 # Usage: /files/
                 file_path = file.path
                 if file_path:
-                    file_path = await asyncio.to_thread(Storage.get_file, file_path)
+                    file_path = await asyncio.to_thread(Storage.get_file, file_path, file.id)
                     docs = await Loader().aload(file.filename, file.meta.get('content_type'), file_path)
 
                     docs = [
@@ -467,7 +452,6 @@ async def process_file(
                     ]
                 text_content = ' '.join([doc.page_content for doc in docs])
 
-            log.debug('text_content: %s', text_content)
             await Files.update_file_data_by_id(
                 file.id,
                 {'content': text_content},

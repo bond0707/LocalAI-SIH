@@ -1,8 +1,5 @@
 import asyncio
-import errno
-import hashlib
 import logging
-import os
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -26,21 +23,19 @@ from open_webui.constants import ERROR_MESSAGES
 from open_webui.events import EVENTS, publish_event
 from open_webui.internal.db import get_async_db_context, get_async_session
 from open_webui.models.access_grants import AccessGrants
-from open_webui.models.channels import Channels
 from open_webui.models.config import Config
 from open_webui.models.files import (
     FileForm,
     FileListResponse,
-    FileModel,
     FileModelResponse,
     Files,
 )
 from open_webui.models.knowledge import Knowledges
-from open_webui.models.users import Users
 from open_webui.retrieval.loaders.local_ocr import IMAGE_EXTENSIONS, LocalScanLoader
 from open_webui.utils.access_control import has_permission
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
 from open_webui.routers.retrieval import ProcessFileForm, process_file
+from open_webui.storage.local import FileTooLarge, display_name
 from open_webui.storage.provider import Storage
 from open_webui.utils.auth import get_verified_user
 from pydantic import BaseModel
@@ -64,7 +59,9 @@ from open_webui.utils.json_codec import JSONCodec
 @router.post('/scan')
 async def scan_document(file: UploadFile, user=Depends(get_verified_user)):
     """Preview a scan without creating a stored file, vector collection or chat."""
-    if user.role != 'admin' and not await has_permission(user.id, 'chat.file_upload', await Config.get('user.permissions')):
+    if user.role != 'admin' and not await has_permission(
+        user.id, 'chat.file_upload', await Config.get('user.permissions')
+    ):
         raise HTTPException(403, 'File uploads are disabled for this account.')
     ext = Path(file.filename or '').suffix.lower().lstrip('.')
     if ext not in IMAGE_EXTENSIONS | {'pdf'}:
@@ -182,7 +179,9 @@ async def upload_file(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
-    if user.role != 'admin' and not await has_permission(user.id, 'chat.file_upload', await Config.get('user.permissions')):
+    if user.role != 'admin' and not await has_permission(
+        user.id, 'chat.file_upload', await Config.get('user.permissions')
+    ):
         raise HTTPException(403, 'File uploads are disabled for this account.')
     result = await upload_file_handler(
         request,
@@ -227,25 +226,26 @@ async def upload_file_handler(
     background_tasks: Optional[BackgroundTasks] = None,
     db: Optional[AsyncSession] = None,
 ):
-    log.info('file.content_type: %s %s', file.content_type, process)
-
     if isinstance(metadata, str):
         try:
             metadata = JSONCodec.loads(metadata)
         except JSONCodec.JSONDecodeError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=ERROR_MESSAGES.DEFAULT('Invalid metadata format'),
-            )
-    file_metadata = metadata if metadata else {}
+            raise HTTPException(400, 'Invalid file metadata.')
+    if metadata is not None and not isinstance(metadata, dict):
+        raise HTTPException(400, 'Invalid file metadata.')
+    # Keep only known, short association IDs. Clients cannot set file hashes,
+    # storage locations, remote references or implied channel membership.
+    file_metadata = {
+        key: value
+        for key, value in (metadata or {}).items()
+        if key in {'chat_id', 'message_id', 'knowledge_id', 'directory_id'}
+        and isinstance(value, str)
+        and 0 < len(value) <= 128
+    }
 
     try:
-        unsanitized_filename = file.filename
-        filename = os.path.basename(unsanitized_filename)
-
-        file_extension = os.path.splitext(filename)[1]
-        # Remove the leading dot from the file extension and lowercase it
-        file_extension = file_extension[1:].lower() if file_extension else ''
+        name = display_name(file.filename)
+        file_extension = Path(name).suffix.lower().lstrip('.')
 
         allowed_file_extensions = await Config.get('rag.file.allowed_extensions')
         if process and allowed_file_extensions:
@@ -257,76 +257,34 @@ async def upload_file_handler(
                     detail=ERROR_MESSAGES.DEFAULT(f'File type {file_extension} is not allowed'),
                 )
 
-        # Prefer readable storage names for admins, but fall back if the filesystem rejects it.
         id = str(uuid.uuid4())
-        name = filename
-        filename = f'{id}_{filename}'
-        tags = {
-            'OpenWebUI-User-Email': user.email,
-            'OpenWebUI-User-Id': user.id,
-            'OpenWebUI-User-Name': user.name,
-            'OpenWebUI-File-Id': id,
-        }
-        try:
-            contents, file_path = await asyncio.to_thread(Storage.upload_file, file.file, filename, tags)
-        except OSError as e:
-            if e.errno != errno.ENAMETOOLONG:
-                log.exception(e)
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=ERROR_MESSAGES.DEFAULT(e.strerror or 'Error uploading file'),
-                )
-
-            file.file.seek(0)
-            filename = f'{id}.{file_extension}' if file_extension else id
-            try:
-                contents, file_path = await asyncio.to_thread(Storage.upload_file, file.file, filename, tags)
-            except OSError as e:
-                log.exception(e)
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=ERROR_MESSAGES.DEFAULT(e.strerror or 'Error uploading file'),
-                )
-        max_size = await Config.get('rag.file.max_size')
-        if max_size and len(contents) > int(max_size) * 1024 * 1024:
-            await asyncio.to_thread(Storage.delete_file, file_path)
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=ERROR_MESSAGES.FILE_TOO_LARGE(size=f'{max_size} MB'),
-            )
-
-        # SHA-256 of raw uploaded bytes for incremental sync diffing.
-        # If the client pre-computed and sent file_hash, use that.
-        file_hash = file_metadata.get('file_hash') or await asyncio.to_thread(
-            lambda: hashlib.sha256(contents).hexdigest()
+        max_size = int(await Config.get('rag.file.max_size') or 20)
+        file_path, size, file_hash = await asyncio.to_thread(
+            Storage.upload_file, file.file, id, name, max_size * 1024 * 1024
         )
-
-        file_item = await Files.insert_new_file(
-            user.id,
-            FileForm(
-                **{
-                    'id': id,
-                    'filename': name,
-                    'path': file_path,
-                    'data': {
-                        **({'status': 'pending'} if process else {}),
-                    },
-                    'meta': {
+        try:
+            file_item = await Files.insert_new_file(
+                user.id,
+                FileForm(
+                    id=id,
+                    filename=name,
+                    path=file_path,
+                    data={'status': 'pending'} if process else {},
+                    meta={
                         'name': name,
-                        'content_type': (file.content_type if isinstance(file.content_type, str) else None),
-                        'size': len(contents),
+                        'content_type': file.content_type if isinstance(file.content_type, str) else None,
+                        'size': size,
                         'file_hash': file_hash,
                         'data': file_metadata,
                     },
-                }
-            ),
-            db=db,
-        )
-
-        if 'channel_id' in file_metadata:
-            channel = await Channels.get_channel_by_id_and_user_id(file_metadata['channel_id'], user.id, db=db)
-            if channel:
-                await Channels.add_file_to_channel_by_id(channel.id, file_item.id, user.id, db=db)
+                ),
+                db=db,
+            )
+            if file_item is None:
+                raise HTTPException(400, 'Could not store the file record.')
+        except Exception:
+            await asyncio.to_thread(Storage.delete_file, file_path, id)
+            raise
 
         if process:
             if background_tasks and process_in_background:
@@ -347,17 +305,13 @@ async def upload_file_handler(
                     db=db,
                 )
                 return {'status': True, **file_item.model_dump()}
-        else:
-            if file_item:
-                return file_item
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=ERROR_MESSAGES.DEFAULT('Error uploading file'),
-                )
-
-    except HTTPException as e:
-        raise e
+        return file_item
+    except HTTPException:
+        raise
+    except FileTooLarge as exc:
+        raise HTTPException(413, 'Choose a file of at most 20 MB.') from exc
+    except ValueError as exc:
+        raise HTTPException(400, 'Choose a non-empty file with a valid name.') from exc
     except Exception as e:
         log.exception(e)
         raise HTTPException(
@@ -460,7 +414,7 @@ async def count_files(
 ############################
 
 
-@router.get('/{id}', response_model=Optional[FileModel])
+@router.get('/{id}', response_model=FileModelResponse)
 async def get_file_by_id(id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)):
     file = await Files.get_file_by_id(id, db=db)
 
@@ -667,15 +621,12 @@ async def get_file_content_by_id(
 
     if file.user_id == user.id or await has_access_to_file(id, 'read', user, db=db):
         try:
-            file_path = await asyncio.to_thread(Storage.get_file, file.path)
+            file_path = await asyncio.to_thread(Storage.get_file, file.path, file.id)
             file_path = Path(file_path)
 
             # Check if the file already exists in the cache
             if file_path.is_file():
                 # Handle Unicode filenames
-                filename = file.meta.get('name', file.filename)
-                encoded_filename = quote(filename)  # RFC5987 encoding
-
                 content_type = file.meta.get('content_type')
                 filename = file.meta.get('name', file.filename)
                 encoded_filename = quote(filename)
@@ -713,57 +664,10 @@ async def get_file_content_by_id(
         )
 
 
-@router.get('/{id}/content/html')
-async def get_html_file_content_by_id(
-    id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
-):
-    file = await Files.get_file_by_id(id, db=db)
-
-    if not file:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=ERROR_MESSAGES.NOT_FOUND,
-        )
-
-    file_user = await Users.get_user_by_id(file.user_id, db=db)
-    if not file_user or file_user.role != 'admin':
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=ERROR_MESSAGES.NOT_FOUND,
-        )
-
-    if file.user_id == user.id or await has_access_to_file(id, 'read', user, db=db):
-        try:
-            file_path = await asyncio.to_thread(Storage.get_file, file.path)
-            file_path = Path(file_path)
-
-            # Check if the file already exists in the cache
-            if file_path.is_file():
-                log.info('file_path: %s', file_path)
-                return FileResponse(file_path)
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=ERROR_MESSAGES.NOT_FOUND,
-                )
-        except HTTPException as e:
-            raise e
-        except Exception as e:
-            log.exception(e)
-            log.error('Error getting file content')
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=ERROR_MESSAGES.DEFAULT('Error getting file content'),
-            )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=ERROR_MESSAGES.NOT_FOUND,
-        )
-
-
+# HTML uploads are downloads under the same authorization and content policy
+# as every other file. Never serve them as an executable app page.
 @router.get('/{id}/content/{file_name}')
-async def get_file_content_by_id(
+async def download_file_by_name(
     id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
 ):
     file = await Files.get_file_by_id(id, db=db)
@@ -783,7 +687,7 @@ async def get_file_content_by_id(
         headers = {'Content-Disposition': f"attachment; filename*=UTF-8''{encoded_filename}"}
 
         if file_path:
-            file_path = await asyncio.to_thread(Storage.get_file, file_path)
+            file_path = await asyncio.to_thread(Storage.get_file, file_path, file.id)
             file_path = Path(file_path)
 
             # Check if the file already exists in the cache
@@ -824,7 +728,7 @@ class FileRenameForm(BaseModel):
     filename: str
 
 
-@router.post('/{id}/rename')
+@router.post('/{id}/rename', response_model=FileModelResponse)
 async def rename_file_by_id(
     request: Request,
     id: str,
@@ -841,6 +745,10 @@ async def rename_file_by_id(
         )
 
     if file.user_id == user.id or await has_access_to_file(id, 'write', user, db=db):
+        try:
+            form_data.filename = display_name(form_data.filename)
+        except ValueError as exc:
+            raise HTTPException(400, 'Choose a valid filename.') from exc
         result = await Files.update_file_name_by_id(id, form_data.filename, db=db)
         if result:
             await publish_event(
@@ -897,7 +805,7 @@ async def delete_file_by_id(
         result = await Files.delete_file_by_id(id, db=db)
         if result:
             try:
-                await asyncio.to_thread(Storage.delete_file, file.path)
+                await asyncio.to_thread(Storage.delete_file, file.path, file.id)
                 await ASYNC_VECTOR_DB_CLIENT.delete(collection_name=f'file-{id}')
             except Exception as e:
                 log.exception(e)

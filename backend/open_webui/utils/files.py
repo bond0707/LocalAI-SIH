@@ -172,7 +172,7 @@ async def get_image_base64_from_file_id(id: str, user=None) -> Optional[str]:
         return None
 
     try:
-        file_path = await asyncio.to_thread(Storage.get_file, file.path)
+        file_path = await asyncio.to_thread(Storage.get_file, file.path, file.id)
         file_path = Path(file_path)
 
         # Check if the file already exists in the cache

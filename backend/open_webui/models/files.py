@@ -86,7 +86,9 @@ class FileModelResponse(BaseModel):
     created_at: int  # timestamp in epoch
     updated_at: int | None = None  # timestamp in epoch, optional for legacy files
 
-    model_config = ConfigDict(extra='allow')
+    # Never serialize private storage keys or legacy host paths in API responses.
+    status: bool | None = None
+    model_config = ConfigDict(from_attributes=True)
 
 
 class FileMetadataResponse(BaseModel):

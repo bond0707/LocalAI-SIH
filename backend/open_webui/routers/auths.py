@@ -1174,8 +1174,6 @@ async def get_admin_details(
         admin_email = await Config.get('auth.admin.email')
         admin_name = None
 
-        log.info('Admin details - Email: %s, Name: %s', admin_email, admin_name)
-
         if admin_email:
             admin = await Users.get_user_by_email(admin_email, db=db)
             if admin:

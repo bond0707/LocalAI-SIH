@@ -86,9 +86,6 @@ def query_doc(collection_name: str, query_embedding: list[float], k: int, user: 
             limit=k,
         )
 
-        if result:
-            log.info('query_doc:result %s %s', result.ids, result.metadatas)
-
         return result
     except Exception as e:
         log.exception(f'Error querying doc {collection_name} with limit {k}: {e}')
@@ -99,9 +96,6 @@ def get_doc(collection_name: str, user: UserModel = None):
     try:
         log.debug('get_doc:doc %s', collection_name)
         result = VECTOR_DB_CLIENT.get(collection_name=collection_name)
-
-        if result:
-            log.info('query_doc:result %s %s', result.ids, result.metadatas)
 
         return result
     except Exception as e:
@@ -354,7 +348,6 @@ async def query_doc_with_hybrid_search(
             'metadatas': [metadatas],
         }
 
-        log.info('query_doc_with_hybrid_search:result %s %s', result['metadatas'], result['distances'])
         return result
     except Exception as e:
         log.exception(f'Error querying doc {collection_name} with hybrid search: {e}')
@@ -870,7 +863,7 @@ async def get_sources_from_items(
             if (item.get('type'), item.get('id')) not in folder_items:
                 collection_names = await filter_accessible_collections(collection_names, user)
                 if not collection_names:
-                    log.debug('access denied for all collections in item %s', item)
+                    log.debug('Access denied for all requested collections')
                     continue
 
             try:

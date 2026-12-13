@@ -73,7 +73,7 @@ async def delete_file_resource(file: FileModel, db: AsyncSession) -> bool:
     result = await Files.delete_file_by_id(file.id, db=db)
     if result and file.path:
         try:
-            await asyncio.to_thread(Storage.delete_file, file.path)
+            await asyncio.to_thread(Storage.delete_file, file.path, file.id)
         except Exception as e:
             log.debug(e)
 
@@ -418,7 +418,7 @@ async def reindex_knowledge_files(
                         db=db,
                     )
                 except Exception as e:
-                    log.error(f'Error processing file {file.filename} (ID: {file.id}): {str(e)}')
+                    log.error('File processing failed (%s)', type(e).__name__)
                     failed_files.append({'file_id': file.id, 'error': str(e)})
                     continue
 
@@ -1704,7 +1704,7 @@ async def delete_knowledge_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    log.info('Deleting knowledge base: %s (name: %s)', id, knowledge.name)
+    log.info('Deleting knowledge base: %s', id)
 
     # Get all models
     models = await Models.get_all_models(db=db)

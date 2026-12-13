@@ -170,6 +170,7 @@ class KnowledgeForm(BaseModel):
 
 class FileUserResponse(FileModelResponse):
     user: Optional[UserResponse] = None
+    collection: Optional[dict] = None
 
 
 class KnowledgeListResponse(BaseModel):

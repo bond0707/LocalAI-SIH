@@ -7,6 +7,7 @@ daemon. The server, accounts, keys, test input, logs and database are temporary.
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import json
 import os
@@ -29,6 +30,22 @@ CHAT = os.getenv('LOCALAI_TEST_MODEL', 'smollm2:1.7b')
 PASSWORD = secrets.token_urlsafe(18)
 ADMIN = {'name': 'Test Operator', 'email': 'operator@example.com', 'password': PASSWORD}
 MEMBER = {'name': 'Test Member', 'email': 'member@example.com', 'password': PASSWORD, 'role': 'user'}
+
+
+PRIVATE_VALUES = (
+    PASSWORD,
+    'Private system example',
+    'Remember the test code ROSE',
+    'Pump 402 test sheet.',
+    'Local test collection',
+    'operator@example.com',
+    'member@example.com',
+)
+
+
+def check_private_logs(output):
+    if any(value in output for value in PRIVATE_VALUES):
+        raise AssertionError('Synthetic private data appeared in diagnostic output.')
 
 
 def port():
@@ -109,6 +126,8 @@ def server(root, extra=None, *, tls=False, gateway=False):
                 else:
                     raise TimeoutError('Temporary server did not become ready.')
             yield base
+            check_private_logs(log.read_text(errors='replace'))
+            print('PASS no test passwords, emails, prompts or document markers in service logs')
         except BaseException:
             lines = log.read_text(errors='replace').splitlines()
             filtered = [
@@ -187,6 +206,8 @@ print([dev.name for dev in Path('/sys/class/net').iterdir() if dev.is_dir() and 
             raise RuntimeError('Gateway not reachable over loopback.')
         print('PASS isolated Docker interfaces, read-only filesystems and loopback ingress')
         yield base
+        check_private_logs(compose('logs', '--no-log-prefix').stdout)
+        print('PASS no synthetic private markers in Docker logs')
     except BaseException:
         for service in ('ollama', 'open-webui', 'gateway'):
             log = compose('logs', '--tail', '12', '--no-log-prefix', service, check=False).stdout
@@ -415,6 +436,38 @@ def test_sessions(base, member):
     print('PASS cookie binding, socket disconnect, logout replay denial and password reset across sessions')
 
 
+def test_storage(admin, member):
+    root = '/api/v1/files/'
+    content = b'<h1>Local test page</h1>'
+
+    def upload(meta):
+        return member.post(
+            root + '?process=false',
+            data={'metadata': json.dumps(meta)},
+            files={'file': ('demo.html', content, 'text/html')},
+        )
+
+    expect(upload(['invalid']), 400)
+    file = expect(upload({'file_hash': 'client-hash', 'secret': 'sample-private-setting'}))
+    assert 'path' not in file and 'sample-private-setting' not in str(file)
+    assert file['meta']['file_hash'] == hashlib.sha256(content).hexdigest()
+    path = root + file['id']
+    assert admin.get(path).status_code in (403, 404)
+    assert admin.post(path + '/rename', json={'filename': 'other.html'}).status_code in (403, 404)
+    for suffix in ('/content', '/content/html', '/content/demo.html'):
+        download = member.get(path + suffix)
+        assert download.status_code == 200 and download.content == content
+        assert download.headers['content-disposition'].startswith('attachment')
+        assert download.headers['content-type'] == 'application/octet-stream'
+    expect(member.post(path + '/rename', json={'filename': 'invalid\\'}), 400)
+    renamed = expect(member.post(path + '/rename', json={'filename': 'review.html'}))
+    assert renamed['filename'] == 'review.html' and 'path' not in renamed
+    assert all('path' not in f for f in expect(member.get(root))['items'])
+    expect(member.delete(path))
+    expect(member.get(path), 404)
+    print('PASS private upload metadata, checksums, download-only HTML, rename and removal')
+
+
 def test_documents(admin, member):
     """Round-trip local exports and test granting and withdrawing knowledge access."""
 
@@ -423,6 +476,8 @@ def test_documents(admin, member):
             owner.post('/api/v1/files/?process=true&process_in_background=false', files={'file': (name, raw, mime)})
         )
         record = expect(owner.get('/api/v1/files/' + result['id']))
+        assert 'path' not in result and 'path' not in record
+        assert record['meta']['file_hash'] == hashlib.sha256(raw).hexdigest()
         assert record['data']['status'] == 'completed', (name, record.get('data'))
         return record
 
@@ -713,6 +768,7 @@ def test_api(base, vision=None):
         ]:
             expect(admin.post('/api/chat/completions', json={**body, **payload}), status)
         print('PASS private chat and file ownership, local extraction, embeddings and attachment boundaries')
+        test_storage(admin, member)
         test_documents(admin, member)
         expect(admin.post('/api/models/share', json={'model': CHAT, 'shared': False}))
         expect(member.post('/api/chat/completions', json=body), 404)
@@ -809,6 +865,9 @@ def test_browser(base, root):
         route.continue_()
 
     def console(msg):
+        if any(marker in msg.text for marker in PRIVATE_VALUES):
+            errors.append('Synthetic private data appeared in browser diagnostics.')
+            return
         if msg.type == 'error' and not msg.text.startswith('Failed to load resource'):
             errors.append(msg.text[:220])
 

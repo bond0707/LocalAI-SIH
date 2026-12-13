@@ -95,7 +95,6 @@ async def generate_direct_chat_completion(
             }
         )
 
-        log.info('res: %s', res)
 
         if res.get('status', False):
             # Define a generator to stream responses
@@ -155,7 +154,6 @@ async def generate_chat_completion(
     bypass_filter: bool = False,
     bypass_system_prompt: bool = False,
 ):
-    log.debug('generate_chat_completion: %s', form_data)
     if BYPASS_MODEL_ACCESS_CONTROL:
         bypass_filter = True
 
