@@ -3,6 +3,7 @@
 
 	import { createEventDispatcher, onDestroy } from 'svelte';
 	import { onMount, tick, getContext } from 'svelte';
+	import ExportResponse from './ExportResponse.svelte';
 	import type { Writable } from 'svelte/store';
 	import type { i18n as i18nType, t } from 'i18next';
 
@@ -683,17 +684,15 @@
 						</Tooltip>
 					</Name>
 
-					{#if message?.routingInfo || (message?.selectedModelId && (message?.model === 'routellm-auto-router' || message?.model !== message?.selectedModelId))}
-						{@const rInfo = message?.routingInfo}
-						{@const scoreLabel = rInfo?.score ? `${Math.round(rInfo.score * 100)}%` : ''}
+					{#if message?.selectedModelId && message?.model !== message?.selectedModelId}
 						<Tooltip
-							content={`${rInfo?.reason ? `Reason: ${rInfo.reason} | ` : ''}Engine: RouteLLM Sovereign Task Router`}
+							content={message.routingInfo?.reason ?? 'Selected by the local model router'}
 							placement="top"
 						>
 							<span
 								class="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-300 border border-emerald-500/25 shadow-xs cursor-default select-none"
 							>
-								<span>Auto-routed to {model?.name ?? message.selectedModelId}</span>
+								<span>Auto · {message.selectedModelId}</span>
 							</span>
 						</Tooltip>
 					{/if}
@@ -740,10 +739,6 @@
 									<div class="my-2 w-full" id={`${message.id}-embeds-${idx}`}>
 										<FullHeightIframe
 											src={embed}
-											allowScripts={true}
-											allowForms={$settings?.iframeSandboxAllowForms ?? true}
-											allowSameOrigin={$settings?.iframeSandboxAllowSameOrigin ?? false}
-											allowPopups={true}
 										/>
 									</div>
 								{/each}
@@ -1105,6 +1100,9 @@
 									</button>
 								</Tooltip>
 
+								{#if message.done && visibleResponseContent}
+									<ExportResponse content={visibleResponseContent} />
+								{/if}
 								{#if onInsertToNote && visibleResponseContent}
 									<Tooltip content={$i18n.t('Insert into note')} placement="bottom">
 										<button
@@ -1121,7 +1119,7 @@
 									</Tooltip>
 								{/if}
 
-								{#if !readOnly && ($user?.role === 'admin' || ($user?.permissions?.chat?.tts ?? true))}
+								{#if !$config?.features?.offline && !readOnly && ($user?.role === 'admin' || ($user?.permissions?.chat?.tts ?? true))}
 									<Tooltip content={$i18n.t('Read Aloud')} placement="bottom">
 										<button
 											aria-label={$i18n.t('Read Aloud')}

@@ -12,8 +12,8 @@ import emojiShortCodes from '$lib/emoji-shortcodes.json';
 // Backend
 export const WEBUI_NAME = writable(APP_NAME);
 
-export const WEBUI_VERSION = writable(null);
-export const WEBUI_DEPLOYMENT_ID = writable(null);
+export const WEBUI_VERSION = writable<string | null>(null);
+export const WEBUI_DEPLOYMENT_ID = writable<string | null>(null);
 
 export const config: Writable<Config | undefined> = writable(undefined);
 export const user: Writable<SessionUser | undefined> = writable(undefined);
@@ -331,7 +331,30 @@ type Config = {
 	default_models: string;
 	default_pinned_models?: string | null;
 	default_prompt_suggestions: PromptSuggestion[];
+	file?: {
+		max_count: number;
+		max_size: number;
+		image_compression?: { width?: number | null; height?: number | null };
+	};
 	features: {
+		offline?: boolean;
+		enable_automations?: boolean;
+		enable_calendar?: boolean;
+		enable_channels?: boolean;
+		enable_easter_eggs?: boolean;
+		enable_folders?: boolean;
+		enable_ldap?: boolean;
+		enable_message_rating?: boolean;
+		enable_notes?: boolean;
+		enable_onedrive_business?: boolean;
+		enable_onedrive_personal?: boolean;
+		enable_password_change_form?: boolean;
+		enable_public_active_users_count?: boolean;
+		enable_signup_password_confirmation?: boolean;
+		enable_user_status?: boolean;
+		enable_websocket?: boolean;
+		enable_code_execution?: boolean;
+		enable_code_interpreter?: boolean;
 		auth: boolean;
 		auth_trusted_header: boolean;
 		enable_api_keys: boolean;
@@ -379,6 +402,8 @@ type PromptSuggestion = {
 };
 
 export type SessionUser = {
+	expires_at?: number | null;
+	token?: string;
 	permissions: any;
 	id: string;
 	email: string;

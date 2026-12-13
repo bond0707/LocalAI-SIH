@@ -311,11 +311,6 @@
 			<div id={`${id}-embed-${idx}`}>
 				<FullHeightIframe
 					src={embedItem.embed}
-					args={embedItem.args}
-					allowScripts={true}
-					allowForms={$settings?.iframeSandboxAllowForms ?? false}
-					allowSameOrigin={$settings?.iframeSandboxAllowSameOrigin ?? false}
-					allowPopups={true}
 				/>
 			</div>
 		{/each}

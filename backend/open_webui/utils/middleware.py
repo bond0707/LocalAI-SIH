@@ -51,6 +51,7 @@ from open_webui.models.notes import Notes
 from open_webui.models.oauth_sessions import OAuthSessions
 from open_webui.models.users import UserModel, Users
 from open_webui.retrieval.utils import get_sources_from_items
+from open_webui.utils.local_inputs import check_image
 from open_webui.routers.images import (
     CreateImageForm,
     EditImageForm,
@@ -949,17 +950,10 @@ def get_source_context(sources: list, source_ids: dict = None, include_content: 
             source_id = meta.get('source') or source.get('source', {}).get('id') or 'N/A'
             if source_id not in source_ids:
                 source_ids[source_id] = len(source_ids) + 1
-            src_name = source.get('source', {}).get('name')
-            src_type = source.get('source', {}).get('type')
-            src_rid = source.get('source', {}).get('id')
-            body = doc if include_content else ''
-            context_string += (
-                f'<source id="{source_ids[source_id]}"'
-                + (f' name="{src_name}"' if src_name else '')
-                + (f' resource-type="{src_type}"' if src_type else '')
-                + (f' resource-id="{src_rid}"' if src_rid else '')
-                + f'>{body}</source>\n'
-            )
+            # Keep storage identifiers and untrusted filenames out of the
+            # model prompt. The UI retains the full metadata for citations.
+            body = str(doc or '') if include_content else ''
+            context_string += f'[{source_ids[source_id]}] {body}\n'
     return context_string
 
 
@@ -2127,27 +2121,16 @@ async def convert_url_images_to_base64(form_data, user=None):
                 image_url = image_url_data
             else:
                 image_url = ''
-            if image_url.startswith('data:image/'):
-                new_content.append(item)
-                continue
-
-            try:
-                base64_data = await get_image_base64_from_url(image_url, user=user)
-                if base64_data:
-                    image_url_payload = {'url': base64_data}
-                    if isinstance(image_url_data, dict) and image_url_data.get('detail'):
-                        image_url_payload['detail'] = image_url_data['detail']
-                    new_content.append(
-                        {
-                            'type': 'image_url',
-                            'image_url': image_url_payload,
-                        }
-                    )
-                else:
-                    new_content.append(item)
-            except Exception as e:
-                log.debug('Error converting image URL to base64: %s', e)
-                new_content.append(item)
+            data = image_url if isinstance(image_url, str) and image_url.startswith('data:image/') else (
+                await get_image_base64_from_url(image_url, user=user)
+            )
+            if not data:
+                raise HTTPException(404, 'Image unavailable. Attach a local image to continue.')
+            await asyncio.to_thread(check_image, data)
+            image_payload = {'url': data}
+            if isinstance(image_url_data, dict) and image_url_data.get('detail'):
+                image_payload['detail'] = image_url_data['detail']
+            new_content.append({'type': 'image_url', 'image_url': image_payload})
 
         message['content'] = new_content
 
@@ -2557,7 +2540,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
 
     if folder_id and user:
         folder = await Folders.get_folder_by_id(folder_id)
-        if folder and user.role != 'admin' and not await has_folder_access(user.id, folder, 'read', db=None):
+        if folder and not await has_folder_access(user.id, folder, 'read', db=None):
             folder = None
 
         if folder and folder.data:
@@ -2744,8 +2727,7 @@ async def process_chat_payload(request, form_data, user, metadata, model):
         note_id = (chat.meta or {}).get('note_id')
         note = await Notes.get_note_by_id(note_id) if note_id else None
         if note and (
-            user.role == 'admin'
-            or note.user_id == user.id
+            note.user_id == user.id
             or await AccessGrants.has_access(
                 user_id=user.id,
                 resource_type='note',
@@ -4040,6 +4022,7 @@ async def non_streaming_chat_response_handler(response, ctx):
                     metadata['message_id'],
                     {
                         'selectedModelId': response_data['selected_model_id'],
+                        'routingInfo': response_data.get('routing_info'),
                     },
                     touch=False,
                 )
@@ -4818,6 +4801,7 @@ async def streaming_chat_response_handler(response, ctx):
                                             metadata['message_id'],
                                             {
                                                 'selectedModelId': model_id,
+                                                'routingInfo': data.get('routing_info'),
                                             },
                                             touch=False,
                                         )

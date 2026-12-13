@@ -108,6 +108,7 @@ class Config(Base):
     updated_at = Column(BigInteger, nullable=True)
 
     DEFAULTS: ClassVar[dict[str, Any]] = {}
+    FIXED_KEYS: ClassVar[frozenset[str]] = frozenset()
     PERSISTENT_ENABLED: ClassVar[bool] = True
     OAUTH_PERSISTENT_ENABLED: ClassVar[bool] = False
 
@@ -118,9 +119,11 @@ class Config(Base):
         cls,
         *,
         defaults: dict[str, Any] | None = None,
+        fixed_keys: frozenset[str] = frozenset(),
         enable_persistent: bool = True,
         enable_oauth_persistent: bool = False,
     ) -> None:
+        cls.FIXED_KEYS = fixed_keys
         cls.DEFAULTS = dict(defaults or {})
         cls.PERSISTENT_ENABLED = enable_persistent
         cls.OAUTH_PERSISTENT_ENABLED = enable_oauth_persistent
@@ -131,7 +134,7 @@ class Config(Base):
 
     @classmethod
     def persistent_enabled_for(cls, key: str) -> bool:
-        if not cls.PERSISTENT_ENABLED:
+        if key in cls.FIXED_KEYS or not cls.PERSISTENT_ENABLED:
             return False
         if key.startswith('oauth.') and not cls.OAUTH_PERSISTENT_ENABLED:
             return False
@@ -190,6 +193,7 @@ class Config(Base):
         async with get_async_db() as db:
             result = await db.execute(select(Config))
             values = {row.key: row.value for row in result.scalars().all()}
+            values.update({key: Config.DEFAULTS[key] for key in Config.FIXED_KEYS})
             if not Config.OAUTH_PERSISTENT_ENABLED:
                 values.update({key: value for key, value in Config.DEFAULTS.items() if key.startswith('oauth.')})
             return values
@@ -199,6 +203,8 @@ class Config(Base):
         """Upsert multiple config key-value pairs. Raises on failure."""
         persistent_updates = {}
         for key, value in updates.items():
+            if key in Config.FIXED_KEYS:
+                continue
             value = _json_value(value)
             if Config.persistent_enabled_for(key):
                 persistent_updates[key] = value

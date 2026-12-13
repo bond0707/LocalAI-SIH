@@ -252,7 +252,6 @@ async def generate_chat_completion(
             if form_data.get('stream') == True:
 
                 async def stream_wrapper(stream):
-                    yield f'data: {JSONCodec.dumps({"selected_model_id": selected_model_id})}\n\n'
                     payload = {"selected_model_id": selected_model_id}
                     if routing_info:
                         payload["routing_info"] = routing_info
@@ -264,7 +263,7 @@ async def generate_chat_completion(
                     request,
                     form_data,
                     user,
-                    bypass_filter=True,
+                    bypass_filter=bypass_filter,
                     bypass_system_prompt=bypass_system_prompt,
                 )
                 return StreamingResponse(
@@ -273,23 +272,11 @@ async def generate_chat_completion(
                     background=response.background,
                 )
             else:
-                return {
-                    **(
-                        await generate_chat_completion(
-                            request,
-                            form_data,
-                            user,
-                            bypass_filter=True,
-                            bypass_system_prompt=bypass_system_prompt,
-                        )
-                    ),
-                    'selected_model_id': selected_model_id,
-                }
                 res = await generate_chat_completion(
                     request,
                     form_data,
                     user,
-                    bypass_filter=True,
+                    bypass_filter=bypass_filter,
                     bypass_system_prompt=bypass_system_prompt,
                 )
                 if isinstance(res, dict):

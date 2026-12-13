@@ -768,6 +768,17 @@ async def get_builtin_tools(
 
         builtin_functions = [func for func in builtin_functions if func.__name__ not in MUTATING_MEMORY_TOOLS]
 
+    # Short local contexts cannot fit the entire suite. A normal question
+    # needs no tools. Only provide tools for resources the user selected.
+    allowed = {execute_code, view_skill}
+    if model_knowledge:
+        allowed.update({query_knowledge_files, view_knowledge_file})
+    if has_chat_files:
+        allowed.update({query_chat_files, view_file})
+    if is_note_chat:
+        allowed.update({view_note, replace_note_content})
+    builtin_functions = [fn for fn in builtin_functions if fn in allowed]
+
     for func in builtin_functions:
         callable = await get_async_tool_function_and_apply_extra_params(
             func,

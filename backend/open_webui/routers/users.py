@@ -20,12 +20,14 @@ from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chats import Chats
 from open_webui.models.groups import Groups
 from open_webui.models.oauth_sessions import OAuthSessions
+from open_webui.local_policy import offline_preferences
 from open_webui.models.users import (
     UserGroupIdsListResponse,
     UserGroupIdsModel,
     UserInfoListResponse,
     UserInfoResponse,
     UserModel,
+    UserModelResponse,
     UserRoleUpdateForm,
     Users,
     UserSettings,
@@ -475,19 +477,13 @@ async def get_user_settings_by_session_user(
     raw: bool = False,
     user=Depends(get_verified_user),
 ):
-    # user already fetched by get_verified_user — no need to refetch
-    if raw:
-        return user.settings
-
-    default_interface_settings = await Config.get('ui.default_interface_settings')
-    if not isinstance(default_interface_settings, dict) or not default_interface_settings:
-        return user.settings
-
-    user_settings = user.settings.model_dump() if isinstance(user.settings, UserSettings) else dict(user.settings or {})
-    ui_settings = user_settings.get('ui') if isinstance(user_settings.get('ui'), dict) else {}
-    user_settings['ui'] = merge_user_ui_settings(default_interface_settings, ui_settings)
-
-    return UserSettings.model_validate(user_settings)
+    settings = user.settings.model_dump() if user.settings else {}
+    if not raw:
+        defaults = await Config.get('ui.default_interface_settings')
+        if isinstance(defaults, dict) and defaults:
+            ui = settings.get('ui') if isinstance(settings.get('ui'), dict) else {}
+            settings['ui'] = merge_user_ui_settings(defaults, ui)
+    return UserSettings.model_validate(offline_preferences(settings))
 
 
 ############################
@@ -510,37 +506,7 @@ async def update_user_settings_by_session_user(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    updated_user_settings = form_data.model_dump(exclude_unset=True)
-    ui_settings = updated_user_settings.get('ui')
-    if (
-        user.role != 'admin'
-        and ui_settings is not None
-        and 'toolServers' in ui_settings
-        and not await has_permission(
-            user.id,
-            'features.direct_tool_servers',
-            await Config.get('user.permissions'),
-        )
-    ):
-        # If the user is not an admin and does not have permission to use tool servers, remove the key
-        updated_user_settings['ui'].pop('toolServers', None)
-
-    ui_notifications = ui_settings.get('notifications') if isinstance(ui_settings, dict) else None
-    if (
-        user.role != 'admin'
-        and (
-            'notifications' in updated_user_settings
-            or (isinstance(ui_notifications, dict) and 'webhook_url' in ui_notifications)
-        )
-        and not await has_permission(
-            user.id,
-            'features.webhooks',
-            await Config.get('user.permissions'),
-        )
-    ):
-        updated_user_settings.pop('notifications', None)
-        if isinstance(ui_notifications, dict):
-            ui_notifications.pop('webhook_url', None)
+    updated_user_settings = offline_preferences(form_data.model_dump(exclude_unset=True))
 
     default_interface_settings = await Config.get('ui.default_interface_settings')
     ui_settings = updated_user_settings.get('ui')
@@ -555,7 +521,7 @@ async def update_user_settings_by_session_user(
             actor=user,
             subject_id=user.id,
         )
-        return user.settings
+        return UserSettings.model_validate(offline_preferences(user.settings.model_dump() if user.settings else {}))
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -783,13 +749,9 @@ async def get_user_usage_by_session_user(
 ############################
 
 
-class UserActiveResponse(UserStatus):
-    name: str
-    profile_image_url: str | None = None
-    groups: list | None = []
-
+class UserActiveResponse(UserModelResponse):
+    groups: list = Field(default_factory=list)
     is_active: bool
-    model_config = ConfigDict(extra='allow')
 
 
 @router.get('/{user_id}', response_model=UserActiveResponse)
@@ -913,7 +875,7 @@ async def get_user_active_status_by_id(
 ############################
 
 
-@router.post('/{user_id}/update', response_model=UserModel | None)
+@router.post('/{user_id}/update', response_model=UserModelResponse | None)
 async def update_user_by_id(
     request: Request,
     user_id: str,
@@ -1005,6 +967,7 @@ async def update_user_by_id(
                 )
 
             if role_changed:
+                await revoke_user_tokens(request, user_id)
                 await publish_event(
                     request,
                     EVENTS.USER_ROLE_UPDATED,
@@ -1065,6 +1028,7 @@ async def delete_user_by_id(
         result = await Auths.delete_auth_by_id(user_id, db=db)
 
         if result:
+            await revoke_user_tokens(request, user_id)
             await publish_event(
                 request,
                 EVENTS.USER_DELETED,

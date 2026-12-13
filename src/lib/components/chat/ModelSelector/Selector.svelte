@@ -203,7 +203,7 @@
 		if (show) {
 			searchValue = '';
 			listScrollTop = 0;
-			if (!selectionOnly) {
+			if (!selectionOnly && !$config?.features?.offline) {
 				setOllamaVersion();
 				setProviderDownloadConnections();
 			}
@@ -525,6 +525,10 @@
 						: selectedValues
 					: [...selectedValues.filter(Boolean), item.value];
 
+				if (nextValues.length > 3) {
+					toast.error('Compare up to three models at once.');
+					return;
+				}
 				values = nextValues.length ? nextValues : [item.value];
 				value = values[0];
 				return;

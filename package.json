@@ -3,10 +3,10 @@
 	"version": "0.11.1",
 	"private": true,
 	"scripts": {
-		"dev": "npm run pyodide:fetch && vite dev --host",
-		"dev:5050": "npm run pyodide:fetch && vite dev --port 5050",
-		"build": "npm run pyodide:fetch && vite build",
-		"build:watch": "npm run pyodide:fetch && vite build --watch",
+		"dev": "npm run pyodide:prepare && vite dev --host 127.0.0.1",
+		"dev:5050": "npm run pyodide:prepare && vite dev --port 5050",
+		"build": "npm run pyodide:prepare && vite build",
+		"build:watch": "npm run pyodide:prepare && vite build --watch",
 		"preview": "vite preview",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
@@ -19,7 +19,7 @@
 		"i18n:parse": "i18next --config i18next-parser.config.ts && prettier --write \"src/lib/i18n/**/*.{js,json}\"",
 		"cy:open": "cypress open",
 		"test:frontend": "vitest --passWithNoTests",
-		"pyodide:fetch": "node scripts/prepare-pyodide.js"
+		"pyodide:prepare": "node scripts/prepare-pyodide.js"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-auto": "3.2.2",

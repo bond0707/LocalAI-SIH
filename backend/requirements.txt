@@ -46,7 +46,6 @@ asgiref==3.11.1
 # AI libraries
 tiktoken==0.13.0
 mcp==1.27.2
-routellm>=0.2.0
 
 openai==2.29.0
 anthropic==0.86.0
@@ -71,6 +70,7 @@ einops==0.8.2
 ftfy==6.3.1
 chardet==7.4.3
 pypdf==6.7.5
+pypdfium2==5.13.0
 fpdf2==2.8.7
 pymdown-extensions==10.21.3
 docx2txt==0.9
@@ -158,7 +158,3 @@ opentelemetry-instrumentation-logging==0.63b1
 opentelemetry-instrumentation-httpx==0.63b1
 opentelemetry-instrumentation-aiohttp-client==0.63b1
 opentelemetry-instrumentation-system-metrics==0.63b1
-
-routellm
-psycopg[binary]
-qdrant-client

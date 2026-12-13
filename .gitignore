@@ -8,6 +8,24 @@ node_modules/
 .env
 .env.*
 !.env.example
+# Offline installations and staging media may contain private data or keys.
+.webui_secret_key
+*.key
+*.pem
+*.p12
+*.pfx
+*.sqlite3*
+*.db
+*.db-wal
+*.db-shm
+*.gguf
+*.onnx
+*.whl
+/wheelhouse/
+/backups/
+/certs/
+/models/
+/test-results/
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 # Byte-compiled / optimized / DLL files

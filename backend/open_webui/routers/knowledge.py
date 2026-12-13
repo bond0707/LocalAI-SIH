@@ -1084,8 +1084,7 @@ async def get_knowledge_by_id(id: str, user=Depends(get_verified_user), db: Asyn
 
     if knowledge:
         if (
-            user.role == 'admin'
-            or knowledge.user_id == user.id
+            knowledge.user_id == user.id
             or await AccessGrants.has_access(
                 user_id=user.id,
                 resource_type='knowledge',
@@ -1151,7 +1150,6 @@ async def update_knowledge_by_id(
             resource_id=knowledge.id,
             permission='write',
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1227,7 +1225,6 @@ async def update_knowledge_access_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1292,8 +1289,7 @@ async def get_pending_knowledge_files(
         )
 
     if not (
-        user.role == 'admin'
-        or knowledge.user_id == user.id
+        knowledge.user_id == user.id
         or await AccessGrants.has_access(
             user_id=user.id,
             resource_type='knowledge',
@@ -1352,8 +1348,7 @@ async def get_knowledge_files_by_id(
         )
 
     if not (
-        user.role == 'admin'
-        or knowledge.user_id == user.id
+        knowledge.user_id == user.id
         or await AccessGrants.has_access(
             user_id=user.id,
             resource_type='knowledge',
@@ -1430,7 +1425,6 @@ async def add_file_to_knowledge_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1450,7 +1444,7 @@ async def add_file_to_knowledge_by_id(
         )
 
     # KB write-access alone is not enough — caller must also be able to read the file.
-    if file.user_id != user.id and user.role != 'admin':
+    if file.user_id != user.id:
         if not await has_access_to_file(file.id, 'read', user, db=db):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1527,7 +1521,6 @@ async def update_file_from_knowledge_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1617,7 +1610,6 @@ async def remove_file_from_knowledge_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1655,7 +1647,7 @@ async def remove_file_from_knowledge_by_id(
         pass
 
     # Anyone with write permission or higher can delete files
-    if delete_file and (file.user_id == user.id or user.role == 'admin'):
+    if delete_file and (file.user_id == user.id):
         await delete_file_resource(file, db)
 
     if knowledge:
@@ -1706,7 +1698,6 @@ async def delete_knowledge_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1799,7 +1790,6 @@ async def reset_knowledge_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1815,7 +1805,7 @@ async def reset_knowledge_by_id(
         pass
 
     for file in files:
-        if file.user_id == user.id or user.role == 'admin':
+        if file.user_id == user.id:
             await delete_file_resource(file, db)
 
     knowledge = await Knowledges.reset_knowledge_by_id(id=id, include_directories=include_directories, db=db)
@@ -1996,7 +1986,7 @@ async def sync_knowledge_cleanup(
         if (
             not ENABLE_KNOWLEDGE_FILE_RETENTION
             and not linked_knowledges
-            and (file.user_id == user.id or user.role == 'admin')
+            and (file.user_id == user.id)
         ):
             await delete_file_resource(file, db)
 
@@ -2045,7 +2035,6 @@ async def add_files_to_knowledge_batch(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2067,13 +2056,12 @@ async def add_files_to_knowledge_batch(
         )
 
     # Per-file read-access check — same gate as the single-file endpoint.
-    if user.role != 'admin':
-        for file in files:
-            if file.user_id != user.id and not await has_access_to_file(file.id, 'read', user, db=db):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
-                )
+    for file in files:
+        if file.user_id != user.id and not await has_access_to_file(file.id, 'read', user, db=db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+            )
 
     # Filter out files already linked to this knowledge base to prevent
     # duplicate embeddings in the vector DB (issue #10679).
@@ -2221,7 +2209,6 @@ async def _verify_knowledge_write_access(id: str, user, db: AsyncSession):
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

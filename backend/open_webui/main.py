@@ -22,7 +22,6 @@ from fastapi import (
     applications,
     status,
 )
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -42,10 +41,16 @@ from starsessions import (
 )
 from starsessions.stores.redis import RedisStore
 
+# Apply the network policy before providers, migrations and background jobs load.
+from open_webui.env import DATABASE_URL
+from open_webui.local_policy import NetworkGuard, offline_preferences
+
+network_guard = NetworkGuard(os.environ['OLLAMA_BASE_URL'], DATABASE_URL)
+sys.addaudithook(network_guard)
+
 from open_webui.config import (
     BYPASS_ADMIN_ACCESS_CONTROL,
     CACHE_DIR,
-    CORS_ALLOW_ORIGIN,
     DEFAULT_LOCALE,
     ENABLE_ADMIN_ANALYTICS,
     # Admin
@@ -134,13 +139,13 @@ from open_webui.events import (
     get_event_catalog as get_event_catalog_items,
 )
 from open_webui.internal.db import engine, get_async_session
-from open_webui.models.access_grants import AccessGrants
+from open_webui.models.access_grants import AccessGrants, has_public_read_access_grant
 from open_webui.models.channels import Channels
 from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.config import Config
 from open_webui.models.functions import Functions
 from open_webui.models.messages import Messages
-from open_webui.models.models import Models, normalize_model_tags
+from open_webui.models.models import ModelForm, Models, normalize_model_tags
 from open_webui.models.users import Users
 from open_webui.routers import (
     analytics,
@@ -205,12 +210,16 @@ from open_webui.tasks import (
 from open_webui.utils import logger
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.access_control.folders import has_folder_write_access
+from open_webui.utils.access_control.files import has_access_to_file
+from open_webui.utils.local_inputs import chat_file_references
 from open_webui.utils.actions import chat_action as chat_action_handler
 from open_webui.utils.asgi_middleware import AppHTTPMiddleware
+from open_webui.utils.local_http import LocalHTTPMiddleware
 from open_webui.utils.audit import AuditLevel, AuditLoggingMiddleware
 from open_webui.utils.auth import (
     create_admin_user,
     decode_token,
+    is_valid_token,
     get_admin_user,
     get_http_authorization_cred,
     get_license_data,
@@ -242,7 +251,8 @@ from open_webui.utils.middleware import (
     process_chat_response,
 )
 from open_webui.utils.misc import get_response_error_detail, merge_model_params
-from open_webui.utils.model_ids import strip_provider_model_prefix
+from open_webui import local_models
+from open_webui.retrieval.loaders.local_ocr import verified_weights
 from open_webui.utils.models import (
     check_model_access,
     get_all_base_models,
@@ -304,13 +314,6 @@ class SPAStaticFiles(StaticFiles):
                 raise ex
 
 
-class CORSStaticFiles(StaticFiles):
-    async def get_response(self, path: str, scope):
-        response = await super().get_response(path, scope)
-        response.headers['Access-Control-Allow-Origin'] = '*'
-        return response
-
-
 if LOG_FORMAT != 'json':
     banner = rf"""
  ██████╗ ██████╗ ███████╗███╗   ██╗    ██╗    ██╗███████╗██████╗ ██╗   ██╗██╗
@@ -359,6 +362,8 @@ async def lifespan(app: FastAPI):
 
     await import_legacy_config_json()
     await seed_registered_defaults()
+    if os.environ['LOCALAI_SITE_ORIGIN'] and not await Users.get_first_user():
+        raise RuntimeError('Create the administrator on loopback before enabling LAN access.')
     await initialize_runtime_config(app)
     await migrate_legacy_webhook_config()
     await publish_event(app, EVENTS.SYSTEM_STARTUP_STARTED, source='system')
@@ -378,8 +383,8 @@ async def lifespan(app: FastAPI):
 
     # This should be blocking (sync) so functions are not deactivated on first /get_models calls
     # when the first user lands on the / route.
-    log.info('Installing external dependencies of functions and tools...')
-    await install_tool_and_function_dependencies()
+    if ENABLE_PLUGINS:
+        await install_tool_and_function_dependencies()
 
     app.state.redis = get_redis_client(async_mode=True)
 
@@ -389,9 +394,7 @@ async def lifespan(app: FastAPI):
     app.state.periodic_usage_pool_cleanup = asyncio.create_task(periodic_usage_pool_cleanup())
     app.state.periodic_session_pool_cleanup = asyncio.create_task(periodic_session_pool_cleanup())
 
-    from open_webui.utils.automations import scheduler_worker_loop
-
-    app.state.scheduler_worker_loop = asyncio.create_task(scheduler_worker_loop(app))
+    # Offline servers do not run persisted browser or network automations.
 
     if await Config.get('models.base_models_cache'):
         try:
@@ -474,7 +477,6 @@ async def lifespan(app: FastAPI):
 
     app.state.periodic_usage_pool_cleanup.cancel()
     app.state.periodic_session_pool_cleanup.cancel()
-    app.state.scheduler_worker_loop.cancel()
 
     await publish_event(app, EVENTS.SYSTEM_SHUTDOWN_COMPLETED, source='system')
 
@@ -805,27 +807,14 @@ if ENABLE_COMPRESSION_MIDDLEWARE:
 app.add_middleware(AppHTTPMiddleware)
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=CORS_ALLOW_ORIGIN,
-    allow_credentials=True,
-    allow_methods=['*'],
-    allow_headers=['*'],
-)
-
-
 app.mount('/ws', socket_app)
 
 
 app.include_router(ollama.router, prefix='/ollama', tags=['ollama'])
-app.include_router(openai.router, prefix='/openai', tags=['openai'])
 
 
-app.include_router(pipelines.router, prefix='/api/v1/pipelines', tags=['pipelines'])
 app.include_router(tasks.router, prefix='/api/v1/tasks', tags=['tasks'])
-app.include_router(images.router, prefix='/api/v1/images', tags=['images'])
 
-app.include_router(audio.router, prefix='/api/v1/audio', tags=['audio'])
 app.include_router(retrieval.router, prefix='/api/v1/retrieval', tags=['retrieval'])
 
 app.include_router(configs.router, prefix='/api/v1/configs', tags=['configs'])
@@ -834,7 +823,6 @@ app.include_router(auths.router, prefix='/api/v1/auths', tags=['auths'])
 app.include_router(users.router, prefix='/api/v1/users', tags=['users'])
 
 
-app.include_router(channels.router, prefix='/api/v1/channels', tags=['channels'])
 app.include_router(chats.router, prefix='/api/v1/chats', tags=['chats'])
 app.include_router(notes.router, prefix='/api/v1/notes', tags=['notes'])
 
@@ -843,20 +831,15 @@ app.include_router(models.router, prefix='/api/v1/models', tags=['models'])
 app.include_router(notifications.router, prefix='/api/v1/notifications', tags=['notifications'])
 app.include_router(knowledge.router, prefix='/api/v1/knowledge', tags=['knowledge'])
 app.include_router(prompts.router, prefix='/api/v1/prompts', tags=['prompts'])
-app.include_router(tools.router, prefix='/api/v1/tools', tags=['tools'])
 app.include_router(skills.router, prefix='/api/v1/skills', tags=['skills'])
 
 app.include_router(memories.router, prefix='/api/v1/memories', tags=['memories'])
 app.include_router(folders.router, prefix='/api/v1/folders', tags=['folders'])
 app.include_router(groups.router, prefix='/api/v1/groups', tags=['groups'])
 app.include_router(files.router, prefix='/api/v1/files', tags=['files'])
-app.include_router(functions.router, prefix='/api/v1/functions', tags=['functions'])
-app.include_router(evaluations.router, prefix='/api/v1/evaluations', tags=['evaluations'])
 if ENABLE_ADMIN_ANALYTICS:
     app.include_router(analytics.router, prefix='/api/v1/analytics', tags=['analytics'])
 app.include_router(utils.router, prefix='/api/v1/utils', tags=['utils'])
-app.include_router(terminals.router, prefix='/api/v1/terminals', tags=['terminals'])
-app.include_router(automations.router, prefix='/api/v1/automations', tags=['automations'])
 app.include_router(calendar.router, prefix='/api/v1/calendars', tags=['calendars'])
 
 # SCIM 2.0 API for identity management
@@ -887,7 +870,7 @@ async def get_models(request: Request, refresh: bool = False, user=Depends(get_v
 
     # Access-filter first so the per-model payload work below only runs for
     # models the caller can actually see.
-    models = await get_filtered_models(models, user)
+    models = copy.deepcopy(await get_filtered_models(models, user))
 
     for model in models:
         info = model.get('info') if isinstance(model.get('info'), dict) else {}
@@ -917,6 +900,8 @@ async def get_models(request: Request, refresh: bool = False, user=Depends(get_v
         log.debug(
             f'/api/models returned filtered models accessible to the user: {JSONCodec.dumps([model.get("id") for model in models])}'
         )
+    if auto := local_models.auto_descriptor(models):
+        models.insert(0, auto)
     return {'data': models}
 
 
@@ -926,158 +911,93 @@ async def get_base_models(request: Request, user=Depends(get_admin_user)):
     return {'data': models}
 
 
-class ModelUnloadForm(BaseModel):
+class LocalModelForm(BaseModel):
     model: str
 
 
-@app.post('/api/models/load')
-async def load_model(request: Request, form_data: ModelUnloadForm, user=Depends(get_admin_user)):
-    """Load an Ollama model using the server's normal keep-alive duration."""
-    model_id = form_data.model
-    ollama_models = getattr(request.app.state, 'OLLAMA_MODELS', None) or {}
-    if model_id not in ollama_models:
-        await get_all_models(request, user=user)
-        ollama_models = getattr(request.app.state, 'OLLAMA_MODELS', None) or {}
-    if model_id not in ollama_models:
-        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.MODEL_NOT_FOUND(model_id))
+class ShareModelForm(LocalModelForm):
+    shared: bool
 
-    config = await Config.get_many('ollama.base_urls', 'ollama.api_configs')
-    base_urls = config.get('ollama.base_urls') or []
-    api_configs = config.get('ollama.api_configs') or {}
-    errors = []
-    for idx in ollama_models[model_id].get('urls', []):
-        url = base_urls[idx]
-        api_config = api_configs.get(str(idx), api_configs.get(url, {}))
-        actual_model = strip_provider_model_prefix(model_id, api_config.get('prefix_id'))
-        # Omitting keep_alive preserves Ollama's configured/default timeout instead of
-        # pinning the model indefinitely (which is displayed as hundreds of years).
-        payload = JSONCodec.dumps({'model': actual_model, 'prompt': ''})
-        try:
-            timeout = aiohttp.ClientTimeout(total=300)
-            async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-                headers = {'Content-Type': 'application/json'}
-                if api_config.get('key'):
-                    headers['Authorization'] = f"Bearer {api_config['key']}"
-                async with session.post(f'{url}/api/generate', data=payload, headers=headers) as response:
-                    if not response.ok:
-                        errors.append({'url_idx': idx, 'error': await response.text()})
-        except Exception as exc:
-            log.exception('Failed to load model on Ollama node %s', idx)
-            errors.append({'url_idx': idx, 'error': str(exc)})
-    if errors:
-        raise HTTPException(status_code=500, detail=f'Failed to load model: {errors}')
-    return {'status': True}
+
+@app.get('/api/models/local')
+async def local_status(request: Request, user=Depends(get_verified_user)):
+    """Return model state to authorized users without exposing other users or their prompts."""
+    models = await get_filtered_models(await get_all_models(request, refresh=True, user=user), user)
+    items = []
+    for model in models:
+        if not model.get('ollama') or model.get('preset'):
+            continue
+        raw = model['ollama']
+        info = model.get('info') or {}
+        item = {
+            'id': model['id'], 'name': model['name'], 'size': raw['size'],
+            'loaded': model.get('loaded', False), 'memory': raw.get('memory', 0), 'vram': raw.get('vram', 0),
+            'expires_at': raw.get('expires_at'), 'capabilities': raw['capabilities'],
+        }
+        if user.role == 'admin':
+            item['shared'] = has_public_read_access_grant(info.get('access_grants'))
+            item['can_share'] = not info.get('user_id') or info['user_id'] == user.id
+        items.append(item)
+    try:
+        ocr_files = bool(await asyncio.to_thread(verified_weights))
+    except (ValueError, OSError):
+        ocr_files = False
+    checks = {}
+    if user.role == 'admin':
+        checks = {
+            'audit': await network_audit(user), 'embedding': request.app.state.local_embedding,
+            'online': request.app.state.local_ollama_online,
+        }
+    return {
+        **checks,
+        'models': items, 'queue': local_models.queue.status(),
+        'keep_alive': local_models.IDLE, 'context': local_models.CONTEXT, 'output': local_models.OUTPUT,
+        'ocr_files': ocr_files, 'lan': bool(os.environ['LOCALAI_SITE_ORIGIN']),
+    }
+
+
+@app.get('/api/v1/network/audit')
+async def network_audit(user=Depends(get_admin_user)):
+    """Counters for the Python socket guard since server start, never packet or host telemetry."""
+    return {
+        'scope': 'Python socket audit events since server start',
+        'allowed_connections': network_guard.connections, 'blocked_attempts': network_guard.blocked,
+    }
+
+
+@app.post('/api/models/share')
+async def share_local_model(request: Request, form_data: ShareModelForm, user=Depends(get_admin_user)):
+    name = form_data.model
+    if not any(model['model'] == name for model in await local_models.inventory()):
+        raise HTTPException(404, 'Local model not found.')
+    existing = await Models.get_model_by_id(name)
+    if existing and (existing.user_id != user.id or existing.base_model_id or not existing.is_active):
+        raise HTTPException(403, 'Only the owner of an active base model can change sharing.')
+    if not existing and form_data.shared:
+        form = ModelForm(id=name, name=name, params={}, meta={}, access_grants=[])
+        if not await Models.insert_new_model(form, user.id):
+            raise HTTPException(409, 'Could not register this model. Refresh and try again.')
+    # Add or remove only the signed-in user wildcard. Preserve private user/group grants.
+    operation = AccessGrants.grant_access if form_data.shared else AccessGrants.revoke_access
+    await operation('model', name, 'user', '*', 'read')
+    await get_all_models(request, refresh=True, user=user)
+    return {'shared': form_data.shared}
+
+
+async def set_model_loaded(request, name, load, user):
+    result = await local_models.change_memory(name, load, user.id)
+    await ollama.get_all_models.cache.clear()
+    return result
+
+
+@app.post('/api/models/load')
+async def load_model(request: Request, form_data: LocalModelForm, user=Depends(get_admin_user)):
+    return await set_model_loaded(request, form_data.model, True, user)
 
 
 @app.post('/api/models/unload')
-async def unload_model(request: Request, form_data: ModelUnloadForm, user=Depends(get_admin_user)):
-    """
-    Unified model unload endpoint.
-    Resolves the provider that owns the model and calls its native unload mechanism.
-    Supports: Ollama (keep_alive=0) and llama.cpp (/models/unload).
-    """
-    model_id = form_data.model
-
-    ollama_models = getattr(request.app.state, 'OLLAMA_MODELS', None) or {}
-    openai_models = getattr(request.app.state, 'OPENAI_MODELS', None) or {}
-
-    seen = set()
-    while model_id not in ollama_models and model_id not in openai_models and model_id not in seen:
-        seen.add(model_id)
-        model_info = await Models.get_model_by_id(model_id)
-        if not model_info or not model_info.base_model_id:
-            break
-        model_id = model_info.base_model_id
-
-    # --- Ollama provider ---
-    if model_id in ollama_models:
-        ollama_config = await Config.get_many('ollama.base_urls', 'ollama.api_configs')
-        ollama_base_urls = ollama_config.get('ollama.base_urls') or []
-        ollama_api_configs = ollama_config.get('ollama.api_configs') or {}
-        url_indices = ollama_models[model_id].get('urls', [])
-        errors = []
-        for idx in url_indices:
-            url = ollama_base_urls[idx]
-            api_config = ollama_api_configs.get(
-                str(idx),
-                ollama_api_configs.get(url, {}),
-            )
-            key = api_config.get('key', None)
-
-            prefix_id = api_config.get('prefix_id', None)
-            actual_model = strip_provider_model_prefix(model_id, prefix_id)
-
-            payload = JSONCodec.dumps({'model': actual_model, 'keep_alive': 0, 'prompt': ''})
-
-            try:
-                timeout = aiohttp.ClientTimeout(total=30)
-                async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-                    headers = {
-                        'Content-Type': 'application/json',
-                        **({'Authorization': f'Bearer {key}'} if key else {}),
-                    }
-                    async with session.post(
-                        f'{url}/api/generate',
-                        data=payload,
-                        headers=headers,
-                    ) as r:
-                        if not r.ok:
-                            errors.append({'url_idx': idx, 'error': await r.text()})
-            except Exception as e:
-                log.exception(f'Failed to unload model on Ollama node {idx}: {e}')
-                errors.append({'url_idx': idx, 'error': str(e)})
-
-        if errors:
-            raise HTTPException(
-                status_code=500,
-                detail=f'Failed to unload model on {len(errors)} node(s): {errors}',
-            )
-        return {'status': True}
-
-    # --- OpenAI-compatible providers ---
-    if model_id in openai_models:
-        openai_config = await Config.get_many('openai.api_configs', 'openai.api_base_urls', 'openai.api_keys')
-        openai_api_configs = openai_config.get('openai.api_configs') or {}
-        openai_base_urls = openai_config.get('openai.api_base_urls') or []
-        openai_api_keys = openai_config.get('openai.api_keys') or []
-        model_info = openai_models[model_id]
-        idx = model_info.get('urlIdx')
-        api_config = openai_api_configs.get(str(idx), {})
-        provider = api_config.get('provider', '')
-        base_url = openai_base_urls[idx]
-        key = openai_api_keys[idx] if idx < len(openai_api_keys) else ''
-
-        if provider == 'llama.cpp':
-            root_url = base_url.rstrip('/').removesuffix('/v1')
-            actual_model = strip_provider_model_prefix(model_id, api_config.get('prefix_id'))
-            try:
-                timeout = aiohttp.ClientTimeout(total=30)
-                async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-                    headers = {
-                        'Content-Type': 'application/json',
-                        **({'Authorization': f'Bearer {key}'} if key else {}),
-                    }
-                    async with session.post(
-                        f'{root_url}/models/unload',
-                        json={'model': actual_model},
-                        headers=headers,
-                    ) as r:
-                        if not r.ok:
-                            detail = await r.text()
-                            raise HTTPException(status_code=r.status, detail=detail)
-                        return await r.json()
-            except HTTPException:
-                raise
-            except Exception as e:
-                log.exception(f'Failed to unload model via llama.cpp: {e}')
-                raise HTTPException(status_code=500, detail=str(e))
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail=f'Provider "{provider or "default"}" does not support model unloading',
-            )
-
-    raise HTTPException(status_code=404, detail=f'Model "{model_id}" not found')
+async def unload_model(request: Request, form_data: LocalModelForm, user=Depends(get_admin_user)):
+    return await set_model_loaded(request, form_data.model, False, user)
 
 
 ##################################
@@ -1111,14 +1031,7 @@ async def embeddings(request: Request, form_data: dict, user=Depends(get_verifie
 
 
 async def _set_direct_model(request: Request, model_item: dict, user) -> None:
-    model_meta = (model_item.get('info') or {}).get('meta') or {}
-    knowledge_items = model_meta.get('knowledge')
-    if knowledge_items:
-        from open_webui.utils.access_control.files import get_accessible_folder_files
-
-        model_meta['knowledge'] = await get_accessible_folder_files(knowledge_items, user)
-    request.state.direct = True
-    request.state.model = model_item
+    raise HTTPException(403, 'Direct connections are disabled')
 
 
 @app.post('/api/chat/completions')
@@ -1128,58 +1041,59 @@ async def chat_completion(
     form_data: dict,
     user=Depends(get_verified_user),
 ):
-    if not request.app.state.MODELS:
-        await get_all_models(request, user=user)
-
-    model_id = form_data.get('model', None)
-    model_item = form_data.pop('model_item', {})
+    requested_id = form_data.get('model')
+    model_item = form_data.pop('model_item', None) or {}
+    features = form_data.get('features') or {}
+    if not all(isinstance(item, dict) for item in (model_item, features, form_data.get('params') or {})):
+        raise HTTPException(400, 'Invalid model options.')
+    if (
+        model_item.get('direct') or form_data.get('tool_servers') or form_data.get('terminal_id')
+        or form_data.get('tools') or str(form_data.get('chat_id', '')).startswith('channel:')
+        or form_data.get('automation_id') or form_data.get('tool_ids') or form_data.get('filter_ids')
+        or any(features.get(key) for key in ('web_search', 'image_generation', 'image_edit'))
+    ):
+        raise HTTPException(403, 'External connections and plugins are disabled')
+    session_id = form_data.get('session_id')
+    if session_id and (not isinstance(session_id, str) or get_user_id_from_session_pool(session_id) != user.id):
+        raise HTTPException(403, 'Reconnect to the local server before sending a message.')
+    for file_id in chat_file_references(form_data):
+        if not await has_access_to_file(file_id, 'read', user):
+            raise HTTPException(404, 'Attachment unavailable.')
+    # Rebuild visibility from current grants before creating chat records or fan-out tasks.
+    supplied_ids = form_data.get('message_ids')
+    if isinstance(supplied_ids, dict):
+        targets = list(supplied_ids)
+    elif isinstance(supplied_ids, list) and all(isinstance(entry, dict) for entry in supplied_ids):
+        targets = [entry.get('model_id') for entry in supplied_ids]
+    elif supplied_ids is None:
+        targets = [requested_id]
+    else:
+        raise HTTPException(400, 'Invalid chat model list.')
+    if not 1 <= len(targets) <= 3 or not all(isinstance(i, str) for i in [requested_id, *targets]):
+        raise HTTPException(400, 'Choose one to three local models.')
+    automatic = local_models.AUTO_ID in [requested_id, *targets]
+    available_models = await get_all_models(request, refresh=automatic, user=user)
+    visible = await get_filtered_models(available_models, user)
+    resolved = {m['id']: m for m in visible}
+    routing = None
+    if automatic:
+        chosen, routing = local_models.choose(visible, form_data)
+        resolved[local_models.AUTO_ID] = resolved[chosen]
+    for target in {requested_id, *targets}:
+        if target not in resolved:
+            raise HTTPException(404, 'Model not found.')
+        try:
+            await check_model_access(user, resolved[target])
+        except Exception as exc:
+            raise HTTPException(404, 'Model not found.') from exc
+    model_id = form_data['model'] = resolved[requested_id]['id']
+    form_data.pop('metadata', None)
     tasks = form_data.pop('background_tasks', None)
 
     metadata = {}
     try:
-        model_info = None
-        fallback_model = None
-        missing_base_model = False
-        if not model_item.get('direct', False):
-            if model_id not in request.app.state.MODELS:
-                raise Exception('Model not found')
-
-            model = request.app.state.MODELS[model_id]
-            model_info = await Models.get_model_by_id(model_id)
-            missing_base_model = bool(
-                model_info and model_info.base_model_id and model_info.base_model_id not in request.app.state.MODELS
-            )
-
-            if missing_base_model and ENABLE_CUSTOM_MODEL_FALLBACK:
-                fallback_model_id = next(
-                    (
-                        model_id.strip()
-                        for model_id in ((await Config.get('ui.default_models')) or '').split(',')
-                        if model_id.strip()
-                    ),
-                    None,
-                )
-                if fallback_model_id:
-                    fallback_model = request.app.state.MODELS.get(fallback_model_id)
-
-            # Check if user has access to the model
-            if not BYPASS_MODEL_ACCESS_CONTROL and (user.role != 'admin' or not BYPASS_ADMIN_ACCESS_CONTROL):
-                try:
-                    access_model_info = (
-                        model_info.model_copy(update={'base_model_id': None})
-                        if fallback_model is not None
-                        else model_info
-                    )
-                    await check_model_access(user, model, model_info=access_model_info)
-                    if fallback_model is not None:
-                        await check_model_access(user, fallback_model)
-                except Exception as e:
-                    raise e
-        else:
-            model = model_item
-            await _set_direct_model(request, model, user)
-
-        # Read before the fallback below can rebind model to a different one.
+        model = resolved[requested_id]
+        model_info = await Models.get_model_by_id(model_id)
         model_capabilities = ((model.get('info') or {}).get('meta') or {}).get('capabilities') or {}
 
         # Model params: global defaults as base, per-model overrides win
@@ -1191,14 +1105,6 @@ async def chat_completion(
         request_params = {key: value for key, value in (form_data.get('params') or {}).items() if value is not None}
         if model_info_params or request_params:
             form_data['params'] = merge_model_params(model_info_params, request_params)
-
-        # Check base model existence for custom models
-        if missing_base_model:
-            if fallback_model is None:
-                raise Exception('Model not found')
-            # Update model and form_data so routing uses the fallback model's type
-            model = fallback_model
-            form_data['model'] = fallback_model['id']
 
         # Chat Params
         stream_delta_chunk_size = form_data.get('params', {}).get('stream_delta_chunk_size')
@@ -1242,7 +1148,7 @@ async def chat_completion(
             form_data.pop('id', None)
         else:
             # Single-model fallback
-            message_ids = [{'model_id': model_id, 'message_id': form_data.pop('id', None)}]
+            message_ids = [{'model_id': requested_id, 'message_id': form_data.pop('id', None)}]
 
         user_message = form_data.pop('user_message', None) or form_data.pop('parent_message', None)
         chat_id = form_data.pop('chat_id', None) or ''
@@ -1253,31 +1159,10 @@ async def chat_completion(
 
         chat_variables = normalize_chat_variables(chat_variables)
 
-        # Drop tool_servers if caller lacks features.direct_tool_servers —
-        # mirrors the storage-side strip in user/settings/update.
-        tool_servers = form_data.pop('tool_servers', None)
-        if (
-            tool_servers
-            and user.role != 'admin'
-            and not await has_permission(
-                user.id,
-                'features.direct_tool_servers',
-                await Config.get('user.permissions'),
-            )
-        ):
-            tool_servers = None
-
-        automation_id = form_data.pop('automation_id', None)
-        tool_approval_mode = (
-            'full'
-            if automation_id or chat_id.startswith('channel:')
-            else (
-                form_data.get('params', {}).get('tool_approval_mode')
-                if await Config.get('chat.tool_permissions.enable', False)
-                else 'full'
-            )
-            or 'full'
-        )
+        # Never forward external tool definitions, even from saved browser settings.
+        form_data.pop('tool_servers', None)
+        form_data.pop('automation_id', None)
+        tool_approval_mode = 'full' if (form_data.get('params') or {}).get('tool_approval_mode') == 'full' else 'ask'
 
         metadata = {
             'user_id': user.id,
@@ -1288,11 +1173,11 @@ async def chat_completion(
             'user_message_id': user_message.get('id') if user_message else None,
             'assistant_message_id': form_data.pop('assistant_message_id', None),
             'session_id': form_data.pop('session_id', None),
-            'automation_id': automation_id,
+            'automation_id': None,
             'folder_id': form_data.pop('folder_id', None),
             'filter_ids': form_data.pop('filter_ids', []),
             'tool_ids': form_data.get('tool_ids', None),
-            'tool_servers': tool_servers,
+            'tool_servers': None,
             'files': form_data.get('files', None),
             'features': form_data.get('features', {}),
             'variables': form_data.get('variables', {}),
@@ -1321,49 +1206,6 @@ async def chat_completion(
 
         if metadata.get('chat_id') and user:
             chat_id = metadata['chat_id']
-
-            # Gate channel: branch — caller needs write access on the channel, and the
-            # supplied message_id must belong to that channel and be the caller's own.
-            if chat_id.startswith('channel:'):
-                channel_id = chat_id.removeprefix('channel:')
-                channel = await Channels.get_channel_by_id(channel_id)
-                if not channel:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail=ERROR_MESSAGES.NOT_FOUND,
-                    )
-                if user.role != 'admin':
-                    if channel.type in ['group', 'dm']:
-                        if not await Channels.is_user_channel_member(channel.id, user.id):
-                            raise HTTPException(
-                                status_code=status.HTTP_403_FORBIDDEN,
-                                detail=ERROR_MESSAGES.DEFAULT(),
-                            )
-                    else:
-                        if not await AccessGrants.has_access(
-                            user_id=user.id,
-                            resource_type='channel',
-                            resource_id=channel.id,
-                            permission='write',
-                        ):
-                            raise HTTPException(
-                                status_code=status.HTTP_403_FORBIDDEN,
-                                detail=ERROR_MESSAGES.DEFAULT(),
-                            )
-                for entry in message_ids:
-                    target_message_id = entry.get('message_id')
-                    if not target_message_id:
-                        continue
-                    target_message = await Messages.get_message_by_id(target_message_id)
-                    if target_message and (
-                        target_message.channel_id != channel.id
-                        # Write access is not authorship — block cross-member edits.
-                        or (user.role != 'admin' and target_message.user_id != user.id)
-                    ):
-                        raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            detail=ERROR_MESSAGES.DEFAULT(),
-                        )
 
             if is_saved_chat_id(chat_id):
                 if is_new_chat:
@@ -1508,7 +1350,7 @@ async def chat_completion(
                         asyncio.create_task(run_initial_title_generation())
                 else:
                     # Existing chat — verify ownership
-                    if not await Chats.is_chat_owner(chat_id, user.id) and user.role != 'admin':
+                    if not await Chats.is_chat_owner(chat_id, user.id):
                         raise HTTPException(
                             status_code=status.HTTP_404_NOT_FOUND,
                             detail=ERROR_MESSAGES.DEFAULT(),
@@ -1824,27 +1666,24 @@ async def chat_completion(
             if not assistant_message_id:
                 continue
 
-            # Per-model metadata: own message_id + model
+            resolved_model = resolved[target_model_id]
             per_model_metadata = {
-                **metadata,
-                'message_id': assistant_message_id,
-                'task_id': str(uuid4()),
+                **metadata, 'message_id': assistant_message_id, 'task_id': str(uuid4()),
+                'model': resolved_model, 'params': dict(metadata['params']),
             }
-
-            # Per-model form_data: own model
+            if target_model_id == local_models.AUTO_ID:
+                per_model_metadata.update(selected_model_id=resolved_model['id'], routing_info=routing)
             model_form_data = {
-                **form_data,
-                'model': target_model_id,
-                'metadata': per_model_metadata,
+                **copy.deepcopy({key: value for key, value in form_data.items() if key != 'metadata'}),
+                'model': resolved_model['id'], 'metadata': per_model_metadata,
             }
-
-            # Resolve the model object for this specific model
-            resolved_model = request.app.state.MODELS.get(target_model_id, model)
+            # Middleware stores per-response state. Never overwrite another column's state.
+            model_request = Request({**request.scope, 'state': {**request.scope.get('state', {}), 'metadata': per_model_metadata}}, request.receive)
 
             # Only the first model runs chat-level background tasks;
             # subsequent models only run follow-ups.
             process = process_chat(
-                request,
+                model_request,
                 model_form_data,
                 user,
                 per_model_metadata,
@@ -1894,6 +1733,8 @@ async def chat_completion(
     else:
         # Legacy/direct: single model, synchronous
         metadata['message_id'] = message_ids[0]['message_id']
+        if requested_id == local_models.AUTO_ID:
+            metadata.update(selected_model_id=model_id, routing_info=routing)
         return await process_chat(request, form_data, user, metadata, model, tasks)
 
 
@@ -2092,7 +1933,7 @@ async def verify_chat_ownership(chat_id: str | None, user) -> None:
             detail='Channel chats are not supported on this endpoint',
         )
 
-    if user.role != 'admin' and not await Chats.is_chat_owner(chat_id, user.id):
+    if not await Chats.is_chat_owner(chat_id, user.id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=ERROR_MESSAGES.DEFAULT(),
@@ -2156,11 +1997,11 @@ async def list_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
     socket_id = get_temporary_chat_session_id(chat_id)
     if socket_id:
         owner_id = get_user_id_from_session_pool(socket_id)
-        if owner_id != user.id and user.role != 'admin':
+        if owner_id != user.id:
             return {'task_ids': []}
     else:
         chat = await Chats.get_chat_by_id(chat_id)
-        if chat is None or (chat.user_id != user.id and user.role != 'admin'):
+        if chat is None or (chat.user_id != user.id):
             return {'task_ids': []}
 
     task_ids = await list_task_ids_by_item_id(request.app.state.redis, chat_id)
@@ -2175,11 +2016,11 @@ async def stop_tasks_by_chat_id_endpoint(request: Request, chat_id: str, user=De
     chat = None
     if socket_id:
         owner_id = get_user_id_from_session_pool(socket_id)
-        if owner_id != user.id and user.role != 'admin':
+        if owner_id != user.id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
     else:
         chat = await Chats.get_chat_by_id(chat_id)
-        if chat is None or (chat.user_id != user.id and user.role != 'admin'):
+        if chat is None or (chat.user_id != user.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
     result = await stop_item_tasks(request.app.state.redis, chat_id)
 
@@ -2256,7 +2097,7 @@ async def get_app_config(request: Request):
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail='Invalid token',
             )
-        if data is not None and 'id' in data:
+        if await is_valid_token(data):
             user = await Users.get_user_by_id(data['id'])
 
     onboarding = False
@@ -2334,6 +2175,7 @@ async def get_app_config(request: Request):
         },
         'features': {
             # --- Public: required by login/signup page pre-auth ---
+            'offline': True,
             'auth': WEBUI_AUTH,
             'auth_trusted_header': bool(WEBUI_AUTH_TRUSTED_EMAIL_HEADER),
             'enable_signup_password_confirmation': ENABLE_SIGNUP_PASSWORD_CONFIRMATION,
@@ -2424,18 +2266,10 @@ async def get_app_config(request: Request):
                     },
                 },
                 'permissions': {**(config.get('user.permissions') or {})},
-                'google_drive': {
-                    'client_id': GOOGLE_DRIVE_CLIENT_ID,
-                    'api_key': GOOGLE_DRIVE_API_KEY,
-                },
-                'onedrive': {
-                    'client_id_personal': ONEDRIVE_CLIENT_ID_PERSONAL,
-                    'client_id_business': ONEDRIVE_CLIENT_ID_BUSINESS,
-                    'sharepoint_url': ONEDRIVE_SHAREPOINT_URL,
-                    'sharepoint_tenant_id': ONEDRIVE_SHAREPOINT_TENANT_ID,
-                },
+                'google_drive': {},
+                'onedrive': {},
                 'ui': {
-                    'default_interface_settings': config.get('ui.default_interface_settings'),
+                    'default_interface_settings': offline_preferences(config.get('ui.default_interface_settings') or {}),
                     'pending_user_overlay_title': config.get('ui.pending_user_overlay_title'),
                     'pending_user_overlay_content': config.get('ui.pending_user_overlay_content'),
                     'response_watermark': config.get('ui.watermark'),
@@ -3067,7 +2901,7 @@ if os.path.exists(FRONTEND_BUILD_DIR):
     mimetypes.add_type('text/javascript', '.js')
     pyodide_dir = FRONTEND_BUILD_DIR / 'pyodide'
     if os.path.exists(pyodide_dir):
-        app.mount('/pyodide', CORSStaticFiles(directory=pyodide_dir), name='pyodide')
+        app.mount('/pyodide', StaticFiles(directory=pyodide_dir), name='pyodide')
 
     app.mount(
         '/',
@@ -3076,3 +2910,9 @@ if os.path.exists(FRONTEND_BUILD_DIR):
     )
 else:
     log.warning(f"Frontend build directory not found at '{FRONTEND_BUILD_DIR}'. Serving API only.")
+
+# Outermost middleware, including mounted static files and WebSockets.
+app.add_middleware(
+    LocalHTTPMiddleware, site=os.environ['LOCALAI_SITE_ORIGIN'], frontend=FRONTEND_BUILD_DIR,
+    unix_socket=bool(os.getenv('LOCALAI_SOCKET')),
+)

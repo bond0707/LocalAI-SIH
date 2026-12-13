@@ -82,7 +82,6 @@
 		updateChatFolderIdById
 	} from '$lib/apis/chats';
 	import { generateOpenAIChatCompletion } from '$lib/apis/openai';
-	import { processUrl, processWebSearch } from '$lib/apis/retrieval';
 	import {
 		getAndUpdateUserLocation,
 		getUserInfoById,
@@ -99,7 +98,6 @@
 	} from '$lib/apis';
 	import { getTools } from '$lib/apis/tools';
 	import { getSkills } from '$lib/apis/skills';
-	import { uploadFile } from '$lib/apis/files';
 	import { createOpenAITextStream } from '$lib/apis/streaming';
 	import { getFunctions } from '$lib/apis/functions';
 	import { initiateOAuthRedirect } from '$lib/apis/configs';
@@ -118,7 +116,6 @@
 	import NotificationToast from '../NotificationToast.svelte';
 	import Spinner from '../common/Spinner.svelte';
 	import Modal from '../common/Modal.svelte';
-	import { isEmbedWindow } from '../common/FullHeightIframe.svelte';
 	import Tooltip from '../common/Tooltip.svelte';
 	import Sidebar from '../icons/Sidebar.svelte';
 	import Image from '../common/Image.svelte';
@@ -416,9 +413,9 @@
 	let currentDraftKey = '';
 
 	$: toolApprovalMode =
-		(params?.tool_approval_mode ?? $settings?.params?.tool_approval_mode) === 'ask'
-			? 'ask'
-			: 'full';
+		(params?.tool_approval_mode ?? $settings?.params?.tool_approval_mode) === 'full'
+			? 'full'
+			: 'ask';
 
 	const handleToolApprovalModeChange = async (mode: string) => {
 		const tool_approval_mode = mode === 'ask' ? 'ask' : 'full';
@@ -988,10 +985,10 @@
 
 		try {
 			if (!$tools) {
-				tools.set(await getTools(localStorage.token));
+				tools.set($config?.features?.offline ? [] : await getTools(localStorage.token));
 			}
 			if (!$functions) {
-				functions.set(await getFunctions(localStorage.token));
+				functions.set($config?.features?.offline ? [] : await getFunctions(localStorage.token));
 			}
 			if (!$skills) {
 				skills.set(await getSkills(localStorage.token));
@@ -1393,87 +1390,6 @@
 		}
 	};
 
-	const onMessageHandler = async (event: {
-		origin: string;
-		source: unknown;
-		data: { type: string; text?: string; toolId?: string; error?: string | null };
-	}) => {
-		const isSameOrigin = event.origin === window.origin;
-		const type = event.data?.type;
-
-		// Prompt-driving types are trusted only same-origin, from our own embed iframes
-		// (opaque srcdoc origin, submission still confirmed below) or via explicit opt-in.
-		const promptTypes = ['input:prompt', 'input:prompt:submit', 'action:submit'];
-		const isOwnEmbed = isEmbedWindow(event.source);
-		const isTrusted =
-			isSameOrigin || isOwnEmbed || ($settings?.iframeSandboxAllowSameOrigin ?? false);
-
-		// Non-prompt message types are always restricted to same-origin only.
-		if (!isSameOrigin && !promptTypes.includes(type)) {
-			return;
-		}
-
-		// Prompt types from an untrusted cross-origin source are silently dropped.
-		if (promptTypes.includes(type) && !isTrusted) {
-			return;
-		}
-
-		if (type === 'action:submit') {
-			console.debug(event.data.text);
-
-			if (prompt !== '') {
-				if (isSameOrigin) {
-					await tick();
-					submitHandler(prompt);
-				} else {
-					eventConfirmationInput = false;
-					eventConfirmationTitle = $i18n.t('Confirm Prompt from Embed');
-					eventConfirmationMessage = prompt;
-					eventCallback = async (confirmed: boolean) => {
-						if (confirmed) {
-							await tick();
-							submitHandler(prompt);
-						}
-					};
-					showEventConfirmation = true;
-				}
-			}
-		}
-
-		if (type === 'input:prompt') {
-			console.debug(event.data.text);
-
-			const inputElement = document.getElementById('chat-input');
-
-			if (inputElement) {
-				messageInput?.setText(event.data.text);
-				messageInput?.focus({ preventScroll: true });
-			}
-		}
-
-		if (type === 'input:prompt:submit') {
-			console.debug(event.data.text);
-
-			if (event.data.text !== '') {
-				if (isSameOrigin) {
-					await tick();
-					submitHandler(event.data.text);
-				} else {
-					eventConfirmationInput = false;
-					eventConfirmationTitle = $i18n.t('Confirm Prompt from Embed');
-					eventConfirmationMessage = event.data.text;
-					eventCallback = async (confirmed: boolean) => {
-						if (confirmed) {
-							await tick();
-							submitHandler(event.data.text);
-						}
-					};
-					showEventConfirmation = true;
-				}
-			}
-		}
-	};
-
 	const savedModelIds = async () => {
 		if (
 			$selectedFolder &&
@@ -1527,7 +1443,6 @@
 	onMount(() => {
 		loading = true;
 		console.log('mounted');
-		window.addEventListener('message', onMessageHandler);
 		$socket?.on('events', chatEventHandler);
 		$socket?.on('connect', handleSocketConnect);
 
@@ -1619,7 +1534,6 @@
 				chatId.set('');
 				chatTitle.set('');
 
-				window.removeEventListener('message', onMessageHandler);
 				$socket?.off('events', chatEventHandler);
 				$socket?.off('connect', handleSocketConnect);
 				dismissContextCompactionToast();
@@ -1632,211 +1546,6 @@
 	});
 
 	// File upload functions
-
-	const uploadGoogleDriveFile = async (fileData) => {
-		console.log('Starting uploadGoogleDriveFile with:', {
-			id: fileData.id,
-			name: fileData.name,
-			url: fileData.url,
-			headers: {
-				Authorization: `Bearer ${token}`
-			}
-		});
-
-		// Validate input
-		if (!fileData?.id || !fileData?.name || !fileData?.url || !fileData?.headers?.Authorization) {
-			throw new Error('Invalid file data provided');
-		}
-
-		const tempItemId = uuidv4();
-		const fileItem = {
-			type: 'file',
-			file: '',
-			id: null,
-			url: fileData.url,
-			name: fileData.name,
-			collection_name: '',
-			status: 'uploading',
-			error: '',
-			itemId: tempItemId,
-			size: 0
-		};
-
-		try {
-			files = [...files, fileItem];
-			console.log('Processing web file with URL:', fileData.url);
-
-			// Configure fetch options with proper headers
-			const fetchOptions = {
-				headers: {
-					Authorization: fileData.headers.Authorization,
-					Accept: '*/*'
-				},
-				method: 'GET'
-			};
-
-			// Attempt to fetch the file
-			console.log('Fetching file content from Google Drive...');
-			const fileResponse = await fetch(fileData.url, fetchOptions);
-
-			if (!fileResponse.ok) {
-				const errorText = await fileResponse.text();
-				throw new Error(`Failed to fetch file (${fileResponse.status}): ${errorText}`);
-			}
-
-			// Get content type from response
-			const contentType = fileResponse.headers.get('content-type') || 'application/octet-stream';
-			console.log('Response received with content-type:', contentType);
-
-			// Convert response to blob
-			console.log('Converting response to blob...');
-			const fileBlob = await fileResponse.blob();
-
-			if (fileBlob.size === 0) {
-				throw new Error('Retrieved file is empty');
-			}
-
-			console.log('Blob created:', {
-				size: fileBlob.size,
-				type: fileBlob.type || contentType
-			});
-
-			// Create File object with proper MIME type
-			const file = new File([fileBlob], fileData.name, {
-				type: fileBlob.type || contentType
-			});
-
-			console.log('File object created:', {
-				name: file.name,
-				size: file.size,
-				type: file.type
-			});
-
-			if (file.size === 0) {
-				throw new Error('Created file is empty');
-			}
-
-			// If the file is an audio file, provide the language for STT.
-			let metadata = null;
-			if (
-				(file.type.startsWith('audio/') || file.type.startsWith('video/')) &&
-				$settings?.audio?.stt?.language
-			) {
-				metadata = {
-					language: $settings?.audio?.stt?.language
-				};
-			}
-
-			// Upload file to server
-			console.log('Uploading file to server...');
-			const uploadedFile = await uploadFile(localStorage.token, file, metadata);
-
-			if (!uploadedFile) {
-				throw new Error('Server returned null response for file upload');
-			}
-
-			console.log('File uploaded successfully:', uploadedFile);
-
-			// Update file item with upload results
-			fileItem.status = 'uploaded';
-			fileItem.file = uploadedFile;
-			fileItem.id = uploadedFile.id;
-			fileItem.size = file.size;
-			fileItem.collection_name = uploadedFile?.meta?.collection_name;
-			fileItem.url = `${uploadedFile.id}`;
-
-			files = files;
-			toast.success($i18n.t('File uploaded successfully'));
-		} catch (e) {
-			console.error('Error uploading file:', e);
-			fileItem.status = 'error';
-			fileItem.error = e.message || `${e}`;
-			files = files.filter((f) => f.itemId !== tempItemId);
-			toast.error(
-				$i18n.t('Error uploading file: {{error}}', {
-					error: e.message || 'Unknown error'
-				})
-			);
-		}
-	};
-
-	const uploadWeb = async (urls) => {
-		if ($user?.role !== 'admin' && !($user?.permissions?.chat?.web_upload ?? true)) {
-			toast.error($i18n.t('You do not have permission to upload web content.'));
-			return;
-		}
-
-		if (!Array.isArray(urls)) {
-			urls = [urls];
-		}
-
-		// Create file items first
-		const fileItems = urls.map((url) => ({
-			type: 'text',
-			name: url,
-			collection_name: '',
-			status: 'uploading',
-			context: 'full',
-			url,
-			error: ''
-		}));
-
-		// Display all items at once
-		files = [...files, ...fileItems];
-
-		for (const fileItem of fileItems) {
-			try {
-				const res = await processUrl(localStorage.token, fileItem.url);
-
-				if (res) {
-					const uploadedFile = res.file;
-					fileItem.status = 'uploaded';
-					fileItem.name = res.name ?? fileItem.name;
-					fileItem.collection_name = res.collection_name;
-
-					if (res.type === 'image' && uploadedFile) {
-						fileItem.type = 'image';
-						fileItem.file = uploadedFile;
-						fileItem.id = uploadedFile.id;
-						fileItem.url = `${uploadedFile.id}`;
-						fileItem.content_type = uploadedFile.meta?.content_type;
-						fileItem.size = uploadedFile.meta?.size;
-					} else if (res.type === 'file' && uploadedFile) {
-						fileItem.type = 'file';
-						fileItem.file = uploadedFile;
-						fileItem.id = uploadedFile.id;
-						fileItem.url = `${uploadedFile.id}`;
-						fileItem.content_type = uploadedFile.meta?.content_type;
-						fileItem.size = uploadedFile.meta?.size;
-						fileItem.collection_name =
-							res.collection_name ??
-							uploadedFile.meta?.collection_name ??
-							uploadedFile.collection_name;
-					} else {
-						fileItem.type = 'text';
-						fileItem.file = {
-							data: {
-								content: res.content
-							},
-							meta: {
-								name: res.name ?? fileItem.name,
-								source: res.url ?? fileItem.url
-							}
-						};
-					}
-				}
-
-				files = [...files];
-			} catch (e) {
-				fileItem.status = 'error';
-				fileItem.error = `${e}`;
-				files = files.filter((f) => f.name !== fileItem.name);
-				toast.error(`${e}`);
-			}
-		}
-
-		await onUpdate();
-	};
 
 	const onUpdate = async ({ file }: { file?: any } = {}) => {
 		if (file?.itemId) {
@@ -1856,14 +1565,8 @@
 		await processNextInQueue($chatId);
 	};
 
-	const onUpload = async (event) => {
-		const { type, data } = event;
-
-		if (type === 'google-drive') {
-			await uploadGoogleDriveFile(data);
-		} else if (type === 'web') {
-			await uploadWeb(data);
-		}
+	const onUpload = () => {
+		toast.info('Use a local file or paste text. Remote imports are disabled.');
 	};
 
 	const onHistoryChange = (history) => {
@@ -2129,53 +1832,6 @@
 		taskIds = null;
 		chatTasks = [];
 
-		if ($page.url.searchParams.get('youtube')) {
-			await uploadWeb(`https://www.youtube.com/watch?v=${$page.url.searchParams.get('youtube')}`);
-		}
-
-		if ($page.url.searchParams.get('load-url')) {
-			await uploadWeb($page.url.searchParams.get('load-url'));
-		}
-
-		if ($page.url.searchParams.get('web-search') === 'true') {
-			webSearchEnabled = true;
-		}
-
-		if ($page.url.searchParams.get('image-generation') === 'true') {
-			imageGenerationEnabled = true;
-		}
-
-		if ($page.url.searchParams.get('code-interpreter') === 'true') {
-			codeInterpreterEnabled = true;
-		}
-
-		if ($page.url.searchParams.get('tools')) {
-			selectedToolIds = $page.url.searchParams
-				.get('tools')
-				?.split(',')
-				.map((id) => id.trim())
-				.filter((id) => id);
-		} else if ($page.url.searchParams.get('tool-ids')) {
-			selectedToolIds = $page.url.searchParams
-				.get('tool-ids')
-				?.split(',')
-				.map((id) => id.trim())
-				.filter((id) => id);
-		}
-
-		// Restore tool selection after OAuth redirect
-		const pendingToolId = sessionStorage.getItem('pendingOAuthToolId');
-		if (pendingToolId) {
-			sessionStorage.removeItem('pendingOAuthToolId');
-			if (!selectedToolIds.includes(pendingToolId)) {
-				selectedToolIds = [...selectedToolIds, pendingToolId];
-			}
-		}
-
-		if ($page.url.searchParams.get('call') === 'true') {
-			openCallOverlay();
-		}
-
 		// Consume one-shot desktop event (e.g. Spotlight query, call shortcut)
 		if ($desktopEvent) {
 			const event = $desktopEvent;
@@ -2213,12 +1869,7 @@
 			const q = $page.url.searchParams.get('q') ?? '';
 			messageInput?.setText(q);
 
-			if (q) {
-				if (($page.url.searchParams.get('submit') ?? 'true') === 'true') {
-					await tick();
-					submitHandler(q);
-				}
-			}
+			// A link can prefill the composer. Only a user action sends it.
 		}
 
 		selectedModels = selectedModels.map((modelId) =>
@@ -3111,7 +2762,7 @@
 
 		if (
 			($config?.file?.max_count ?? null) !== null &&
-			files.length + chatFiles.length > $config?.file?.max_count
+			files.length + chatFiles.length > ($config?.file?.max_count ?? 5)
 		) {
 			toast.error(
 				$i18n.t(`You can only chat with a maximum of {{maxCount}} file(s) at a time.`, {
@@ -4307,6 +3958,7 @@
 						</div>
 					{:else}
 						<Navbar
+							bind:selectedModels
 							bind:this={navbarElement}
 							{readOnly}
 							chat={{

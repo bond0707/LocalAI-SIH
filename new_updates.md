@@ -1,0 +1,46 @@
+# LocalAI change record
+
+**13 December 2026** · Offline workstation and private network edition of Open WebUI
+
+This record covers the application, deployment, tests and documentation changed in this checkout. The [operator guide](docs/OFFLINE.md) has the installation and recovery steps. The original [problem statement](sih_docs/problem_statement.md) remains the project brief.
+
+## What changes for an operator
+
+- Back up the database, uploads, vector index, operator settings and keys before running the new server on an existing installation. It runs migrations on startup. Development tests use disposable data.
+- On a prepared macOS or Linux workstation, run `make preflight` and then `sh backend/start.sh` from this folder. On Windows, use `backend\start_windows.bat`. Open [the local application](http://127.0.0.1:8080). A compiled UI, local packages and model files must be present.
+- The first administrator registers on loopback. The administrator creates further accounts in **Admin Panel → Users**. Use **Local models → All users** to grant access to specific weights. Serve one private HTTPS origin to share that installation. Keep the model API private.
+- Existing cloud settings and allow-all switches no longer take effect. The old published example secret is ignored. A generated server key lives in `DATA_DIR/.webui_secret_key`. Preserve it in encrypted backups. A restart signs users out.
+- This checkout targets a single application worker, one active inference at a time and a bounded queue. The server can handle several signed-in users. Size the model to the host's memory and latency requirements.
+- Use an isolated network or independent egress controls on the server and browsers. Built-in diagnostics cover a subset of the traffic. Keep OS updates, browser sync, extensions and automatic backups under local control.
+
+## Chat and model management
+
+- Added **Local models** on the chat toolbar, with refresh, selected and loaded indicators, capabilities, sizes, memory, queue state, load and unload actions, access controls and server checks. Model administration requires an administrator. Users see models they are allowed to run.
+- Added local discovery from Ollama manifests and capabilities, matching the running weights against installed files. Filters exclude remote models, cloud aliases and embeddings from the chat picker. A local search model has separate status.
+- Added **Auto** selection for chat, code, calculations and visual input. Selection considers permissions, the required capabilities, loaded models and size. The chosen model travels with the response. Manual selection is available.
+- Centralized scheduling for chat, embeddings and model operations. Limited parallel and queued requests, capped context and output, checked options, protected active jobs against manual unload and released capacity on cancellation. Removed duplicate stream framing and disabled unneeded background generations.
+- Added a dedicated managed Ollama service on loopback using the existing model store, cloud features disabled, one loaded model and one inference slot. The default idle window is 120 seconds. The launcher checks availability and shuts down its child. An externally managed loopback service is an explicit operator choice.
+
+## Privacy and access control
+
+- Added startup policy and locked settings across environment variables, database-backed preferences and provider configuration. Bound the model service and optional PostgreSQL to numeric loopback addresses. Kept local file storage, embedded Chroma and SQLite as defaults.
+- Disabled online services, direct browser providers, outbound webhooks, remote document retrieval, remote code tools, login integrations, telemetry, version checks, model pulls, public sharing and provider configuration routes. Removed paths that accepted arbitrary provider requests or unscoped retrieval collections.
+- Added CPython socket checks and count-only administrator diagnostics, request size limits, same-origin and Host validation, private peer checks, HTTPS requirements for LAN, strict browser policies, no-store private responses, download protections and guarded redirects.
+- Added a single-winner first-account flow, Argon2 for new passwords, password length checks, login records, strict HttpOnly cookies and a non-authorizing browser fingerprint. Linked Socket.IO connections to live logins. Logout, account and credential changes invalidate affected sessions.
+- Restricted chat histories, task events, files, folders, notes, collections, skills and tool data to their authorized users. Removed preference and credential fields from directory responses. Added checks for inline images, attachments, collection IDs and model permissions at dispatch.
+- Removed the old unowned IndexedDB chat-export prompt without deleting old browser data. Bound drafts to a login and reset stale tabs on an account change. Removed automatic submission, remote imports and tool activation from chat links. Disabled cross-window prompt submission, external Markdown navigation and interactive generated HTML previews.
+
+
+## Local documents, code and exports
+
+- Added offline OCR with hash checks for all three bundled RapidOCR models, a local inference session, PDFium page extraction and OCR fallback for scanned pages. Limited pages, pixel counts, total text and concurrent work.
+- Added **Scan text (OCR)** to the attachment menu. The preview is editable before attaching. Users can still send supported images to a permitted local vision model. The search pipeline uses local embeddings and embedded Chroma.
+- Added a disposable browser Python environment. The handler and frame use a private message channel, a fresh worker, browser restrictions, local file copies, an output directory, a timeout and size limits. Removed the old unrestricted worker. The runner uses offline Pyodide core and optional locally verified wheels. The UI defaults tool use to asking for permission.
+- Added **Download response** for Word documents, Excel workbooks and PowerPoint slides. The export service renders local text and tables, keeps model-supplied formulas inert and creates supported numeric summaries itself. Repaired local PDF and response handling.
+- Hardened rendered content, media and links against external loads. Disabled online speech, remote file pickers and unsupported settings in the active offline interface.
+
+## Deployment and development
+
+- Updated native entry points, sample environment, Make targets and helper scripts. Added a read-only preflight for the Python installation, TLS configuration, UI assets, optional package hashes, OCR weights and model manifests. `--hash-models` reads and verifies every referenced local blob.
+- Reworked Docker packaging for a disconnected app and Ollama network namespace, plus a separate loopback-published gateway to a private Unix socket. Added gateway socket restrictions, explicit image versions, local-only startup, a restricted build context and separate volumes. Updated legacy launch paths and Compose overrides.
+- Updated build settings, Python requirements and browser sandbox preparation. Excluded keys, model files, databases, wheelhouses, certificates, test output and backup folders from Git. Removed credential-bearing CSV debug output and reduced concurrent password hashing during bulk import.

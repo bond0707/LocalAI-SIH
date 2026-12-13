@@ -230,8 +230,7 @@ async def get_skill_by_id(id: str, user=Depends(get_verified_user), db: AsyncSes
 
     if skill:
         if (
-            user.role == 'admin'
-            or skill.user_id == user.id
+            skill.user_id == user.id
             or await AccessGrants.has_access(
                 user_id=user.id,
                 resource_type='skill',
@@ -295,7 +294,6 @@ async def update_skill_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -378,7 +376,6 @@ async def update_skill_access_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -421,8 +418,7 @@ async def toggle_skill_by_id(
     skill = await Skills.get_skill_by_id(id, db=db)
     if skill:
         if (
-            user.role == 'admin'
-            or skill.user_id == user.id
+            skill.user_id == user.id
             or await AccessGrants.has_access(
                 user_id=user.id,
                 resource_type='skill',
@@ -487,7 +483,6 @@ async def delete_skill_by_id(
             permission='write',
             db=db,
         )
-        and user.role != 'admin'
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

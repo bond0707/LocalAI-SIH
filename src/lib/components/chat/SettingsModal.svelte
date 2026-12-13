@@ -795,6 +795,7 @@
 
 	const getAvailableSettings = () => {
 		const personalSettings = allSettings.filter((tab) => {
+			if ($config?.features?.offline && ['audio', 'tools', 'connections'].includes(tab.id)) return false;
 			if (tab.id === 'connections') {
 				return $config?.features?.enable_direct_connections;
 			}
@@ -820,7 +821,10 @@
 			return true;
 		});
 
-		return $user?.role === 'admin' ? [...personalSettings, ...adminSettings] : personalSettings;
+		const availableAdmin = $config?.features?.offline
+			? adminSettings.filter((tab) => ['admin:models', 'admin:interface'].includes(tab.id))
+			: adminSettings;
+		return $user?.role === 'admin' ? [...personalSettings, ...availableAdmin] : personalSettings;
 	};
 
 	const setFilteredSettings = () => {

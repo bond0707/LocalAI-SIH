@@ -215,15 +215,7 @@
 							{#if document.metadata?.html}
 								<iframe
 									class="w-full border-0 h-auto rounded-none"
-									sandbox="{($settings?.iframeSandboxAllowScripts ?? true)
-										? 'allow-scripts'
-										: ''}{($settings?.iframeSandboxAllowForms ?? true)
-										? ' allow-forms'
-										: ''}{($settings?.iframeSandboxAllowDownloads ?? true)
-										? ' allow-downloads'
-										: ''}{($settings?.iframeSandboxAllowSameOrigin ?? false)
-										? ' allow-same-origin'
-										: ''}"
+									sandbox=""
 									srcdoc={injectCsp(document.document, $config?.ui?.iframe_csp ?? '')}
 									title={$i18n.t('Content')}
 								></iframe>

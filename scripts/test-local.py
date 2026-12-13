@@ -1,0 +1,900 @@
+"""End-to-end offline smoke test with a private server, local weights and synthetic data.
+
+Run after building the UI. This never installs models or contacts the normal Ollama
+daemon. The server, accounts, keys, test input, logs and database are temporary.
+"""
+
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import io
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+import httpx
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1]
+BACKEND = ROOT / 'backend'
+CHAT = os.getenv('LOCALAI_TEST_MODEL', 'smollm2:1.7b')
+PASSWORD = secrets.token_urlsafe(18)
+ADMIN = {'name': 'Test Operator', 'email': 'operator@example.com', 'password': PASSWORD}
+MEMBER = {'name': 'Test Member', 'email': 'member@example.com', 'password': PASSWORD, 'role': 'user'}
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+@contextmanager
+def server(root, extra=None, *, tls=False, gateway=False):
+    web, ollama = port(), port()
+    assert web != ollama
+    base = ('https' if tls else 'http') + f'://127.0.0.1:{web}'
+    if tls:
+        create_cert(root)
+    data = root / 'data'
+    env = {
+        **os.environ,
+        'PYTHON_DOTENV_DISABLED': '1',
+        'HOST': '127.0.0.1',
+        'PORT': str(web),
+        'LOCALAI_MANAGE_OLLAMA': 'true',
+        'LOCALAI_OLLAMA_PORT': str(ollama),
+        'LOCALAI_SITE_ORIGIN': '',
+        'LOCALAI_CONTEXT_LIMIT': '4096',
+        'LOCALAI_OUTPUT_LIMIT': '256',
+        'LOCALAI_KEEP_ALIVE': '90',
+        'WEBUI_SECRET_KEY': '',
+        'WEBUI_JWT_SECRET_KEY': '',
+        'HF_HOME': str(root / 'hf'),
+        'STATIC_DIR': str(root / 'static'),
+        'DATA_DIR': str(data),
+        'DATABASE_URL': f'sqlite:///{data}/webui.db',
+        'VECTOR_DB': 'chroma',
+        'STORAGE_PROVIDER': 'local',
+        'FRONTEND_BUILD_DIR': str(ROOT / 'build'),
+        'RAG_EMBEDDING_MODEL': 'nomic-embed-text',
+        'OLLAMA_BASE_URL': f'http://127.0.0.1:{ollama}',
+        'LOCALAI_SOCKET': str(root / 'app.sock') if gateway else '',
+        **(extra or {}),
+    }
+    if tls:
+        env.update(
+            LOCALAI_SITE_ORIGIN=f'https://chat.intra:{web}',
+            LOCALAI_TLS_CERT=str(root / 'cert.pem'),
+            LOCALAI_TLS_KEY=str(root / 'key.pem'),
+        )
+    relay = None
+    log = root / 'test.log'
+    with log.open('w') as output:
+        process = subprocess.Popen(
+            [sys.executable, '-u', '-m', 'open_webui.serve_local'],
+            env=env,
+            cwd=BACKEND,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            if gateway:
+                relay = subprocess.Popen(
+                    [sys.executable, '-I', '-B', 'socket_gateway.py'],
+                    cwd=BACKEND,
+                    env=env,
+                    stdout=output,
+                    stderr=subprocess.STDOUT,
+                )
+            verify = str(root / 'cert.pem') if tls else True
+            with httpx.Client(base_url=base, trust_env=False, timeout=2, verify=verify) as probe:
+                for _ in range(240):
+                    if process.poll() is not None:
+                        raise RuntimeError('Temporary server exited.')
+                    try:
+                        if probe.get('/health').is_success:
+                            break
+                    except httpx.HTTPError:
+                        pass
+                    time.sleep(0.5)
+                else:
+                    raise TimeoutError('Temporary server did not become ready.')
+            yield base
+        except BaseException:
+            lines = log.read_text(errors='replace').splitlines()
+            filtered = [
+                line for line in lines if 'level=INFO' not in line and not line.startswith(('[GIN]', 'slot ', 'srv '))
+            ]
+            print(('\n'.join(filtered)[-1100:]).replace(PASSWORD, '[test password]'))
+            raise
+        finally:
+            if relay and relay.poll() is None:
+                relay.terminate()
+                relay.wait(timeout=10)
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=45)
+            with socket.socket() as sock:
+                assert sock.connect_ex(('127.0.0.1', ollama)) != 0, 'Private model server was left running.'
+
+
+@contextmanager
+def compose_server():
+    """Use only staged images. Never attach to a running project or reuse a database."""
+    project = 'localai-test-' + secrets.token_hex(6)
+    web = port()
+    base = f'http://127.0.0.1:{web}'
+    env = {
+        **os.environ,
+        'OPEN_WEBUI_PORT': str(web),
+        'OLLAMA_MODELS': str(Path(os.environ.get('OLLAMA_MODELS', '~/.ollama/models')).expanduser().resolve()),
+        'LOCALAI_KEEP_ALIVE': '90',
+        'LOCALAI_CONTEXT_LIMIT': '4096',
+        'LOCALAI_OUTPUT_LIMIT': '256',
+        'RAG_EMBEDDING_MODEL': 'nomic-embed-text',
+    }
+    command = ['docker', 'compose', '-f', 'docker-compose.yaml', '--env-file', os.devnull, '-p', project]
+
+    def compose(*args, check=True):
+        return subprocess.run(
+            [*command, *args], env=env, cwd=ROOT, check=check, capture_output=True, text=True, timeout=240
+        )
+
+    def inspect(service):
+        cid = compose('ps', '-q', service).stdout.strip()
+        return json.loads(subprocess.check_output(['docker', 'inspect', cid]))[0]
+
+    assert not compose('ps', '-aq').stdout.strip()
+    try:
+        result = compose('up', '--no-build', '--pull', 'never', '-d', '--wait', '--wait-timeout', '150', check=False)
+        if result.returncode:
+            raise RuntimeError(result.stderr[-600:])
+        ollama, app, relay = (inspect(s) for s in ('ollama', 'open-webui', 'gateway'))
+        assert ollama['HostConfig']['NetworkMode'] == 'none'
+        assert app['HostConfig']['NetworkMode'] == 'container:' + ollama['Id']
+        assert not app['HostConfig']['PortBindings'] and not ollama['HostConfig']['PortBindings']
+        assert all(c['HostConfig']['ReadonlyRootfs'] for c in [ollama, app, relay])
+        assert relay['Config']['User'] == app['Config']['User'] == '10001:10001'
+        assert all(not c['HostConfig']['Privileged'] for c in (ollama, app, relay))
+        assert relay['HostConfig']['PortBindings']['8080/tcp'][0]['HostIp'] == '127.0.0.1'
+        assert all(not m['RW'] and m['Destination'] == '/run/localai' for m in relay['Mounts'])
+        assert all(not m['RW'] for m in ollama['Mounts'] if m['Destination'] == '/models')
+        # Linux can include DOWN tunnel devices even in a network_mode:none namespace.
+        check_interfaces = '''
+from pathlib import Path
+assert not Path('/proc/net/route').read_text().splitlines()[1:]
+print([dev.name for dev in Path('/sys/class/net').iterdir() if dev.is_dir() and int((dev / 'flags').read_text(), 16) & 1])
+'''
+        interfaces = compose('exec', '-T', 'open-webui', 'python', '-c', check_interfaces).stdout
+        assert interfaces.strip() == "['lo']", interfaces
+        for _ in range(40):
+            try:
+                if httpx.get(base + '/health', trust_env=False, timeout=1).is_success:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.25)
+        else:
+            raise RuntimeError('Gateway not reachable over loopback.')
+        print('PASS isolated Docker interfaces, read-only filesystems and loopback ingress')
+        yield base
+    except BaseException:
+        for service in ('ollama', 'open-webui', 'gateway'):
+            log = compose('logs', '--tail', '12', '--no-log-prefix', service, check=False).stdout
+            print(service, log[-850:].replace(PASSWORD, '[test password]'))
+        raise
+    finally:
+        # Only the unique, ephemeral project created above is removed.
+        compose('down', '--volumes', '--timeout', '15')
+
+
+def expect(response, status=200):
+    assert response.status_code == status, (response.request.url.path, response.status_code, response.text[:250])
+    return response.json()
+
+
+def scan_image(fmt='PNG'):
+    font = ImageFont.truetype(str(BACKEND / 'open_webui/static/fonts/NotoSans-Regular.ttf'), 56)
+    image = Image.new('RGB', (900, 320), color='white')
+    ImageDraw.Draw(image).multiline_text(
+        (40, 24), 'Inspection report\nPump 402\nDate 2026', fill='black', font=font, spacing=15
+    )
+    buffer = io.BytesIO()
+    image.save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+def create_cert(root):
+    from datetime import datetime, timedelta, timezone
+    from ipaddress import ip_address
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, 'chat.intra')])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=2))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName('chat.intra'), x509.IPAddress(ip_address('127.0.0.1'))]), False
+        )
+        .sign(key, hashes.SHA256())
+    )
+    (root / 'key.pem').write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    (root / 'cert.pem').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+
+def stage_legacy_settings(root):
+    """Simulate upgrading a database with online features previously enabled."""
+    import sqlite3
+
+    settings = {
+        'direct.enable': True,
+        'oauth.enable': True,
+        'web.search.enable': True,
+        'openai.enable': True,
+        'ui.enable_signup': True,
+        'ui.enable_community_sharing': True,
+        'auth.enable_api_keys': True,
+        'ui.enable_user_webhooks': True,
+        'task.autocomplete.enable': True,
+        'code_execution.engine': 'jupyter',
+        'rag.ollama.base_url': 'https://remote.invalid/',
+        'ollama.base_urls': ['https://remote.invalid/'],
+        'tool_server.connections': [{'url': 'https://remote.invalid/'}],
+    }
+    connection = sqlite3.connect(root / 'data' / 'webui.db')
+    with connection:
+        connection.executemany(
+            'INSERT OR REPLACE INTO config (key,value,updated_at) VALUES (?,?,?)',
+            [(key, json.dumps(value), int(time.time())) for key, value in settings.items()],
+        )
+    connection.close()
+
+
+def test_tls(base, root):
+    import ssl
+
+    origin = base.replace('127.0.0.1', 'chat.intra')
+    with httpx.Client(
+        base_url=base, trust_env=False, verify=ssl.create_default_context(cafile=str(root / 'cert.pem'))
+    ) as c:
+        expect(c.get('/api/config'), 403)
+        c.headers.update({'host': origin.split('//')[1], 'origin': origin})
+        expect(c.post('/api/v1/auths/signup', json=MEMBER), 403)
+        response = c.post('/api/v1/auths/signin', json=ADMIN)
+        expect(response)
+        cookies = response.headers['set-cookie'].lower()
+        assert 'secure' in cookies and 'httponly' in cookies and 'samesite=strict' in cookies, cookies.split(';')[1:]
+        config = expect(c.get('/api/config'))
+        assert 'remote.invalid' not in str(config)
+        for feature in (
+            'enable_api_keys',
+            'enable_community_sharing',
+            'enable_direct_connections',
+            'enable_signup',
+            'enable_web_search',
+            'enable_autocomplete_generation',
+            'enable_user_webhooks',
+        ):
+            assert not config['features'].get(feature), feature
+        assert expect(c.get('/api/models/local'))['lan']
+        expect(c.post('/api/models/load', json={'model': CHAT}))
+
+        def loaded():
+            return next(m['loaded'] for m in expect(c.get('/api/models/local'))['models'] if m['id'] == CHAT)
+
+        assert loaded()
+        for _ in range(24):
+            time.sleep(0.5)
+            if not loaded():
+                break
+        else:
+            raise AssertionError('Idle model was not released.')
+        assert not expect(c.get('/api/v1/network/audit'))['blocked_attempts']
+        print('PASS legacy integration settings ignored and actual idle timeout released memory')
+        expect(c.get('/api/config', headers={'origin': 'https://other.invalid'}), 403)
+        print('PASS TLS, exact LAN origin, blocked LAN bootstrap and secure session cookies')
+
+
+def test_concurrent(admin, member, body):
+    # Interrupt an active stream after queuing a different account. The next
+    # response must complete, without either user's job leaking its slot.
+    prompt = 'Write 100 numbered lines explaining how to grow tomatoes in a garden.'
+    long_job = {
+        **body,
+        'messages': [{'role': 'user', 'content': prompt}],
+        'stream': True,
+        'params': {'num_predict': 256, 'temperature': 0},
+    }
+    with ThreadPoolExecutor(1) as pool:
+        with member.stream('POST', '/api/chat/completions', json=long_job) as response:
+            assert response.status_code == 200
+            chunks = response.iter_lines()
+            assert next(chunks)
+            expect(admin.post('/api/models/unload', json={'model': CHAT}), 409)
+            other = pool.submit(admin.post, '/api/chat/completions', json=body)
+            for _ in range(20):
+                state = expect(admin.get('/api/models/local'))['queue']
+                if state['waiting'] == 1:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError(('Second request did not queue', state))
+        answer = expect(other.result(timeout=40))
+        assert answer['choices'][0]['message']['content'].strip()
+        assert not expect(admin.get('/api/models/local'))['queue']['active']
+    print('PASS two signed-in clients, queued inference, unload refusal and cancelled stream recovery')
+
+
+def test_vision(admin, model):
+    prompt = 'Read the image. What number follows the word Pump? Answer with just the number.'
+    data = base64.b64encode(scan_image()).decode('ascii')
+    parts = [
+        {'type': 'text', 'text': prompt},
+        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + data}},
+    ]
+    expect(admin.post('/api/models/load', json={'model': model}))
+    response = expect(
+        admin.post(
+            '/api/chat/completions',
+            json={
+                'model': 'local-auto',
+                'messages': [{'role': 'user', 'content': parts}],
+                'stream': False,
+                'params': {'temperature': 0, 'think': False},
+            },
+        )
+    )
+    assert response['selected_model_id'] == model
+    answer = response['choices'][0]['message']['content']
+    assert '402' in answer, ('Vision answer', answer[:200])
+    expect(admin.post('/api/models/unload', json={'model': model}))
+    print('PASS switching weights and Auto vision routing with a real image', model)
+
+
+def test_sessions(base, member):
+    import socketio
+    from threading import Event
+
+    with httpx.Client(base_url=base, timeout=15, trust_env=False) as tab:
+        session = expect(tab.post('/api/v1/auths/signin', json=MEMBER))
+        hint = session['token']
+        token = tab.cookies.get('token')
+        assert hint.startswith('local-') and token not in str(session)
+        headers = {'Authorization': 'Bearer ' + hint}
+        assert expect(tab.get('/api/v1/auths/', headers=headers))['token'] == hint
+        expect(member.get('/api/v1/auths/', headers=headers), 401)
+        closed = Event()
+        sock = socketio.Client(reconnection=False)
+        sock.on('disconnect', lambda *args: closed.set())
+        try:
+            sock.connect(
+                base,
+                transports=['websocket'],
+                socketio_path='ws/socket.io',
+                auth={'token': hint},
+                headers={'Cookie': 'token=' + token},
+                wait_timeout=5,
+            )
+            joined = sock.call('user-join', {'auth': {'token': hint}}, timeout=5)
+            assert joined['id'] == session['id']
+            expect(tab.post('/api/v1/auths/signout', headers=headers))
+            assert closed.wait(5), 'The signed-out socket stayed open'
+        finally:
+            sock.disconnect()
+        expect(tab.get('/api/v1/auths/', headers={'Cookie': 'token=' + token}), 401)
+        expect(tab.get('/api/v1/auths/', headers=headers), 401)
+        expect(member.get('/api/v1/auths/'))
+        expect(tab.post('/api/v1/auths/signin', json=MEMBER))
+        expect(
+            tab.post(
+                '/api/v1/auths/update/password', json={'password': PASSWORD, 'new_password': secrets.token_urlsafe(24)}
+            )
+        )
+        expect(member.get('/api/v1/auths/'), 401)
+        expect(tab.get('/api/v1/auths/'), 401)
+    print('PASS cookie binding, socket disconnect, logout replay denial and password reset across sessions')
+
+
+def test_api(base, vision=None):
+    def client():
+        return httpx.Client(base_url=base, timeout=180, trust_env=False, follow_redirects=False)
+
+    with client() as admin, client() as member, client() as anonymous:
+        config = expect(anonymous.get('/api/config'))
+        assert config['features']['offline'] and config['onboarding']
+        assert anonymous.get('/api/models').status_code in {401, 403}
+        assert anonymous.get('/api/config', headers={'Host': 'unknown.invalid'}).status_code == 403
+        assert anonymous.get('/api/config', headers={'Origin': 'https://other.invalid'}).status_code == 403
+        assert 'frame-ancestors' in anonymous.get('/').headers['content-security-policy']
+        assert "connect-src 'none'" in anonymous.get('/sandbox.html').headers['content-security-policy']
+        # Two first-run clients race with the same synthetic setup credentials.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(c.post, '/api/v1/auths/signup', json=ADMIN) for c in (admin, anonymous)]
+            results = [future.result() for future in attempts]
+        assert sorted(r.status_code for r in results) == [200, 403]
+        assert expect(next(r for r in results if r.status_code == 200))['role'] == 'admin'
+        if results[1].is_success:
+            expect(anonymous.post('/api/v1/auths/signout'))
+            expect(admin.post('/api/v1/auths/signin', json=ADMIN))
+        expect(anonymous.post('/api/v1/auths/signup', json=MEMBER), 403)
+        assert not expect(admin.post('/api/v1/auths/add', json=MEMBER))['token']
+        assert expect(member.post('/api/v1/auths/signin', json=MEMBER))['role'] == 'user'
+        for path in (
+            '/ollama/api/pull',
+            '/ollama/api/chat',
+            '/openai/chat/completions',
+            '/api/v1/retrieval/process/web',
+            '/api/message',
+            '/api/v1/messages',
+            '/api/chat/actions/example',
+            '/api/v1/tools/create',
+            '/api/v1/functions/create',
+            '/api/v1/configs/import',
+            '/api/v1/terminals',
+        ):
+            expect(admin.post(path, json={}), 403)
+        for path in (
+            '/api/v1/tools/id/test/valves',
+            '/api/v1/retrieval/embedding',
+            '/api/v1/configs/code_execution',
+            '/api/v1/chats/all/db',
+            '/api/v1/chats/stats/export',
+            '/api/version/updates',
+        ):
+            expect(admin.get(path), 403)
+        print('PASS first-admin bootstrap, closed signup, authenticated users, origin and API restrictions')
+
+        models = expect(admin.get('/api/models'))['data']
+        ids = [m['id'] for m in models]
+        assert CHAT in ids and 'local-auto' in ids and not any('embed' in name for name in ids), ids
+        assert not expect(member.get('/api/models'))['data']
+        body = {
+            'model': CHAT,
+            'messages': [{'role': 'user', 'content': 'Reply with just the word hello.'}],
+            'stream': False,
+            'params': {'num_predict': 24, 'temperature': 0},
+        }
+        expect(member.post('/api/chat/completions', json=body), 404)
+        for action in ('share', 'load', 'unload'):
+            assert member.post('/api/models/' + action, json={'model': CHAT, 'shared': True}).status_code in {401, 403}
+        expect(admin.post('/api/models/share', json={'model': CHAT, 'shared': True}))
+        assert {m['id'] for m in expect(member.get('/api/models'))['data']} == {'local-auto', CHAT}
+        status = expect(admin.get('/api/models/local'))
+        assert next(m for m in status['models'] if m['id'] == CHAT)['shared']
+        assert status['online'] and status['ocr_files'] and status['embedding']['available']
+        assert not {'audit', 'embedding'} & set(expect(member.get('/api/models/local')))
+        assert member.get('/api/v1/network/audit').status_code in {401, 403}
+        expect(
+            member.post(
+                '/api/chat/completions',
+                json={
+                    **body,
+                    'message_ids': [
+                        {'model_id': CHAT, 'message_id': 'first'},
+                        {'model_id': 'unavailable', 'message_id': 'second'},
+                    ],
+                },
+            ),
+            404,
+        )
+        print('PASS private inventory, admin sharing, multi-model access check and user restrictions')
+
+        expect(admin.post('/api/models/load', json={'model': CHAT}))
+        assert expect(member.get('/api/models/local'))['models'][0]['loaded']
+        response = expect(member.post('/api/chat/completions', json={**body, 'model': 'local-auto'}))
+        assert response['choices'][0]['message']['content'].strip() and response['selected_model_id'] == CHAT
+        with member.stream('POST', '/api/chat/completions', json={**body, 'stream': True}) as stream:
+            lines = list(stream.iter_lines())
+            assert stream.status_code == 200 and any('"content"' in line for line in lines), lines[:3]
+        test_concurrent(admin, member, body)
+        expect(admin.post('/api/models/unload', json={'model': CHAT}))
+        for _ in range(20):
+            if not expect(member.get('/api/models/local'))['models'][0]['loaded']:
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError('Ollama did not release the test model.')
+        print('PASS real load, Auto and streaming chat, memory release verified with Ollama')
+
+        if vision:
+            test_vision(admin, vision)
+
+        for ext, mime in [('png', 'image/png'), ('pdf', 'application/pdf')]:
+            scanned = expect(
+                member.post('/api/v1/files/scan', files={'file': ('sample.' + ext, scan_image(ext.upper()), mime)})
+            )
+            assert scanned['ocr_pages'] == 1 and '402' in scanned['text'], scanned
+        print('PASS OCR for an image and scanned PDF')
+
+        chat = expect(
+            member.post(
+                '/api/v1/chats/new',
+                json={
+                    'chat': {'title': 'Test private', 'models': [CHAT], 'history': {'messages': {}, 'currentId': None}}
+                },
+            )
+        )
+        assert admin.get('/api/v1/chats/' + chat['id']).status_code in {401, 403, 404}
+        upload = expect(
+            member.post(
+                '/api/v1/files/?process=true&process_in_background=false',
+                files={'file': ('report.txt', b'The inspection code is 402.', 'text/plain')},
+            )
+        )
+        lookup = {'collection_name': 'file-' + upload['id'], 'query': 'inspection code', 'hybrid': False}
+        expect(admin.post('/api/v1/auths/add', json={**MEMBER, 'email': 'second@example.com'}))
+        second = expect(
+            anonymous.post('/api/v1/auths/signin', json={'email': 'second@example.com', 'password': PASSWORD})
+        )
+        prefs = {
+            'ui': {
+                'system': 'Private system example',
+                'toolServers': [{'url': 'https://outside.invalid/'}],
+                'directConnections': {'API_KEY': 'demonstration'},
+                'notifications': {'webhook_url': 'test'},
+            }
+        }
+        saved = expect(anonymous.post('/api/v1/users/user/settings/update', json=prefs))['ui']
+        assert (
+            saved['system'] == prefs['ui']['system'] and 'directConnections' not in saved and 'toolServers' not in saved
+        )
+        for path in ('/api/v1/users/', '/api/v1/users/' + second['id']):
+            directory = expect(admin.get(path))
+            assert 'Private system example' not in str(directory) and 'settings' not in str(directory)
+        print('PASS private preferences and account directory filtering')
+        for other in (admin, anonymous):
+            for suffix in ('', '/content', '/data/content'):
+                assert other.get('/api/v1/files/' + upload['id'] + suffix).status_code in {401, 403, 404}
+            expect(other.post('/api/v1/retrieval/query/doc', json=lookup), 403)
+            assert other.get('/api/v1/chats/' + chat['id']).status_code in {401, 403, 404}
+            assert other.delete('/api/v1/chats/' + chat['id']).status_code in {401, 403, 404}
+        assert '402' in str(expect(member.post('/api/v1/retrieval/query/doc', json=lookup))['documents'])
+        stored = expect(member.get('/api/v1/files/' + upload['id']))
+        assert stored['data'].get('status') == 'completed', stored.get('data')
+
+        def vision_part(url):
+            return {'messages': [{'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': url}}]}]}
+
+        for payload, status in [
+            (vision_part(upload['id']), 404),
+            (vision_part('https://outside.invalid/scan.png'), 400),
+            ({'files': [{'type': 'url', 'url': 'https://outside.invalid/'}]}, 400),
+            ({'files': [{'type': 'file', 'id': upload['id']}]}, 404),
+            ({'files': [{'type': 'text', 'collection_name': 'file-' + upload['id']}]}, 400),
+            ({'session_id': 'different-session'}, 403),
+        ]:
+            expect(admin.post('/api/chat/completions', json={**body, **payload}), status)
+        print('PASS private chat and file ownership, local extraction, embeddings and attachment boundaries')
+        expect(admin.post('/api/models/share', json={'model': CHAT, 'shared': False}))
+        expect(member.post('/api/chat/completions', json=body), 404)
+        assert not expect(member.get('/api/models'))['data']
+        search = expect(admin.get('/api/models/local'))['embedding']
+        assert search['loaded'], search
+        expect(admin.post('/api/models/unload', json={'model': search['id']}))
+        for _ in range(20):
+            if not expect(admin.get('/api/models/local'))['embedding']['loaded']:
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError('Search model remained loaded.')
+        print('PASS search model status and memory release')
+        updated = expect(admin.post('/api/v1/users/' + second['id'] + '/update', json={'role': 'pending'}))
+        assert updated['role'] == 'pending' and 'settings' not in updated
+        expect(anonymous.get('/api/v1/auths/'), 401)
+        print('PASS role changes end existing sessions')
+        test_sessions(base, member)
+        audit = expect(admin.get('/api/v1/network/audit'))
+        assert audit['blocked_attempts'] == 0 and audit['allowed_connections'] > 0, audit
+        print('PASS grant revocation and no unexpected Python socket destinations', audit)
+
+
+def browser_python(page, base):
+    # Render a fixed assistant message so the button test does not depend on
+    # the model obeying a code-format instruction.
+    fence = chr(96) * 3
+    code = """from pathlib import Path
+total = 6 * 7
+Path('/mnt/output/total.txt').write_text(str(total))
+print("Sandbox result", total)"""
+    now = int(time.time())
+    messages = [
+        {
+            'id': 'question',
+            'role': 'user',
+            'content': 'Compute six times seven.',
+            'models': [CHAT],
+            'timestamp': now,
+            'parentId': None,
+            'childrenIds': ['answer'],
+        },
+        {
+            'id': 'answer',
+            'role': 'assistant',
+            'content': f'{fence}python\n{code}\n{fence}\n\n[External example](https://outside.invalid/test)',
+            'model': CHAT,
+            'modelName': CHAT,
+            'modelIdx': 0,
+            'done': True,
+            'timestamp': now,
+            'parentId': 'question',
+            'childrenIds': [],
+        },
+    ]
+    chat = page.request.post(
+        base + '/api/v1/chats/new',
+        data={
+            'chat': {
+                'title': 'Sandbox example',
+                'models': [CHAT],
+                'messages': messages,
+                'timestamp': now * 1000,
+                'history': {'messages': {m['id']: m for m in messages}, 'currentId': 'answer'},
+            }
+        },
+    )
+    assert chat.ok, chat.status
+    page.goto(base + '/c/' + chat.json()['id'], wait_until='domcontentloaded')
+    page.get_by_text('External example', exact=True).first.wait_for()
+    assert not page.locator('a[href*="outside.invalid"]').count()
+    page.locator('button.run-code-button').first.click()
+    page.get_by_text('Sandbox result 42', exact=True).first.wait_for(timeout=40000)
+    with page.expect_download() as download:
+        page.get_by_role('link', name='Download total.txt').first.click()
+    assert download.value.path().read_bytes() == b'42'
+    print('PASS chat Run button, sandbox stdout and a downloadable output file')
+
+
+def test_browser(base, root):
+    import runpy
+    from urllib.parse import urlsplit
+    from playwright.sync_api import sync_playwright
+
+    outside = []
+    errors = []
+    failed = []
+
+    def serve(route):
+        if not route.request.url.startswith(base + '/'):
+            outside.append(urlsplit(route.request.url).hostname)
+            return route.abort()
+        route.continue_()
+
+    def console(msg):
+        if msg.type == 'error' and not msg.text.startswith('Failed to load resource'):
+            errors.append(msg.text[:220])
+
+    def diagnose(response):
+        if response.status >= 400:
+            failed.append((response.status, urlsplit(response.url).path))
+
+    def observe(tab):
+        tab.set_default_timeout(15000)
+        tab.on('console', console)
+        tab.on('pageerror', lambda exc: errors.append(str(exc)[:220]))
+        tab.on('response', diagnose)
+        tab.route('**/*', serve)
+
+    def login(tab, email):
+        tab.goto(base + '/auth', wait_until='domcontentloaded')
+        tab.locator('#email').fill(email)
+        tab.locator('#password').fill(PASSWORD)
+        tab.locator('#password').press('Enter')
+        tab.locator('#chat-input').wait_for()
+        assert tab.evaluate("localStorage.token.startsWith('local-') && !document.cookie.includes('token=')")
+        tab.wait_for_timeout(500)
+        if tab.locator('.modal:visible').count():
+            tab.keyboard.press('Escape')
+
+    def screenshot(label):
+        if path := os.getenv('LOCALAI_TEST_SCREENSHOTS'):
+            page.screenshot(path=str(Path(path) / (label + '.png')), full_page=False)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            headless=True,
+            channel=None if Path(playwright.chromium.executable_path).exists() else 'chrome',
+        )
+        page = browser.new_page(viewport={'width': 1366, 'height': 840})
+        observe(page)
+        try:
+            login(page, ADMIN['email'])
+            page.get_by_role('button', name='Local models', exact=True).click()
+            row = page.get_by_role('checkbox', name=f'Share {CHAT} with all signed-in users')
+            row.wait_for()
+            page.wait_for_timeout(300)
+            screenshot('local-models')
+            checks = page.locator('summary').filter(has_text='Server checks')
+            checks.click()
+            page.get_by_text('Python connections since startup', exact=False).first.wait_for()
+            page.get_by_text('Ollama ready · OCR weights verified').wait_for()
+            screenshot('server-checks')
+            checks.click()
+            row.check()
+            row.wait_for()
+            assert row.is_checked()
+            page.get_by_role('button', name='Load ' + CHAT, exact=True).click()
+            page.get_by_role('button', name='Unload ' + CHAT, exact=True).wait_for(timeout=90000)
+            page.locator('.modal button').filter(has_text=CHAT).first.click()
+            page.locator('#input-menu-button').click()
+            with page.expect_file_chooser() as upload:
+                page.get_by_text('Scan text (OCR)', exact=True).click()
+            upload.value.set_files({'name': 'inspection.png', 'mimeType': 'image/png', 'buffer': scan_image()})
+            area = page.get_by_label('Extracted text', exact=True)
+            assert '402' in area.input_value()
+            screenshot('scan')
+            area.fill('Pump 402. The test code is BLUE.')
+            page.get_by_role('button', name='Attach text', exact=True).click()
+            page.locator('#chat-input').fill('What is the test code for Pump 402? Answer with the code only.')
+            page.locator('#send-message-button').click()
+            answer = page.locator('#response-content-container .markdown-prose').first
+            answer.filter(has_text=re.compile(r'\S')).wait_for(timeout=90000)
+            # CPU and GPU token rates differ. Wait for the completed stream.
+            answer.filter(has_text=re.compile('blue', re.I)).wait_for(timeout=90000)
+            page.get_by_role('button', name='Stop', exact=True).wait_for(state='hidden', timeout=90000)
+            assert 'blue' in answer.inner_text().lower(), answer.inner_text()[:300]
+            print('Browser reply:', page.locator('#response-content-container').first.inner_text()[:160])
+            screenshot('reply')
+            page.get_by_role('button', name='Download response', exact=True).first.click()
+            with page.expect_download() as result:
+                page.get_by_role('button', name='Word .docx').click()
+            from docx import Document
+
+            doc = Document(result.value.path())
+            assert any('blue' in p.text.lower() for p in doc.paragraphs)
+            print('PASS editable Word file downloaded from reviewed response')
+            browser_python(page, base)
+            screenshot('python')
+            bundle = runpy.run_path(str(ROOT / 'scripts/test-sandbox.py'))['bundle']()
+            page.evaluate("() => {" + bundle + " window.testHost = new local.PyodideSandboxHost(); }")
+            result = page.evaluate("""() => new Promise(resolve => {
+                testHost.onmessage = e => resolve(e.data);
+                testHost.postMessage({id: 'browser', code: '6 * 7'});
+            })""")
+            assert result.get('result') == '42', result
+            print('PASS real browser login, model controls, OCR review, chat and CSP sandbox')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.get_by_role('button', name='Local models', exact=True).click()
+            row.wait_for()
+            page.wait_for_timeout(350)
+            screenshot('mobile-models')
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            page.set_viewport_size({'width': 1366, 'height': 840})
+            page.goto(base + '/admin', wait_until='domcontentloaded')
+            page.get_by_text(MEMBER['email'], exact=True).first.wait_for()
+            screenshot('accounts')
+            username = 'browser@example.com'
+            page.get_by_role('button', name='Add User', exact=True).click()
+            dialog = page.locator('.modal:visible')
+            dialog.get_by_label('Name', exact=True).fill('Browser Member')
+            dialog.get_by_label('Role', exact=True).select_option('user')
+            dialog.get_by_label('Email', exact=True).fill(username)
+            dialog.locator('input[type="password"]').fill(PASSWORD)
+            dialog.get_by_role('button', name='Save', exact=True).click()
+            page.get_by_text(username, exact=True).first.wait_for()
+            assert page.request.get(base + '/api/v1/auths/').json()['role'] == 'admin'
+            print('PASS administrator list and account creation from the browser')
+
+            administrator = page
+            page = browser.new_context(viewport={'width': 1240, 'height': 800}).new_page()
+            observe(page)
+            login(page, username)
+            assert not page.get_by_text('Sandbox example', exact=True).count()
+            page.get_by_role('button', name='Local models', exact=True).click()
+            modal = page.locator('.modal:visible')
+            modal.get_by_text('Auto · local', exact=True).wait_for()
+            page.wait_for_timeout(300)
+            assert modal.locator('button[aria-pressed="true"]').first.inner_text().startswith('Auto')
+            assert modal.locator('button[aria-pressed]').count() == 2
+            assert not modal.get_by_role('checkbox').count()
+            assert not modal.get_by_text('Server checks', exact=True).count()
+            assert not modal.get_by_role('button', name=re.compile('^(Un)?[Ll]oad ')).count()
+            screenshot('member-models')
+            page.get_by_role('button', name='Close local models').click()
+            print('PASS regular account sees only Auto and the shared model, with no operator controls')
+            requests = []
+
+            def capture(req):
+                if req.url.endswith('/api/chat/completions') and req.method == 'POST':
+                    requests.append(req.post_data_json)
+
+            page.on('request', capture)
+            question = 'Remember the test code ROSE. Respond with just ROSE.'
+            for n, prompt in enumerate((question, 'Which test code did I just give you? Reply with only that word.')):
+                if n:
+                    page.get_by_role('button', name='Local models', exact=True).click()
+                    page.locator('.modal button').filter(has_text=CHAT).first.click()
+                page.locator('#chat-input').fill(prompt)
+                page.locator('#send-message-button').click()
+                answer = page.locator('#response-content-container .markdown-prose').nth(n)
+                answer.filter(has_text=re.compile(r'\S')).wait_for(timeout=90000)
+                page.get_by_role('button', name='Stop', exact=True).wait_for(state='hidden', timeout=90000)
+                page.wait_for_url(re.compile(r'/c/[^/]+$'))
+                assert answer.inner_text().strip()
+            assert [request['model'] for request in requests] == ['local-auto', CHAT]
+            chat_id = urlsplit(page.url).path.rsplit('/', 1)[-1]
+            record = page.request.get(base + '/api/v1/chats/' + chat_id).json()['chat']
+            assert question in str(record) and 'Which test code' in str(record)
+            assert administrator.request.get(base + '/api/v1/chats/' + chat_id).status in {401, 403, 404}
+            page.reload(wait_until='domcontentloaded')
+            page.locator('#response-content-container .markdown-prose').nth(1).wait_for()
+            screenshot('member-chat')
+            print('PASS two-turn private conversation, Auto to manual switch and reload')
+            # A second tab must erase its old draft and release its socket on logout.
+            other = page.context.new_page()
+            observe(other)
+            other.on('request', capture)
+            other.goto(base + '/?q=LocalDraft&submit=true&load-url=https://outside.invalid/test')
+            other.locator('#chat-input').filter(has_text='LocalDraft').wait_for()
+            assert len(requests) == 2
+            other.evaluate("sessionStorage.setItem('chat-input', 'prior account draft')")
+            page.locator('button[aria-label="User menu"]:visible').first.click()
+            page.get_by_role('button', name='Sign Out', exact=True).first.click()
+            page.locator('#email').wait_for()
+            other.locator('#email').wait_for()
+            assert not other.evaluate("sessionStorage.getItem('chat-input') || localStorage.token")
+            login(page, ADMIN['email'])
+            other.locator('#chat-input').wait_for()
+            assert 'LocalDraft' not in other.locator('#chat-input').inner_text()
+            assert other.request.get(base + '/api/v1/auths/').json()['role'] == 'admin'
+            print('PASS two-tab signout, cleared drafts, no link-triggered submit and account change')
+            audit = page.request.get(base + '/api/v1/network/audit').json()
+            assert not audit['blocked_attempts'], audit
+            assert not failed, failed[:20]
+            assert not outside, outside
+            assert not errors, errors[:8]
+        except BaseException:
+            screenshot('error')
+            print('Page:', urlsplit(page.url).path, page.locator('body').inner_text()[:460])
+            print('Errors:', errors[:10], 'HTTP:', failed[:20], 'External:', outside[:10])
+            raise
+        finally:
+            browser.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--browser', action='store_true')
+    parser.add_argument('--gateway', action='store_true')
+    parser.add_argument('--compose', action='store_true', help='Use isolated Compose containers and disposable volumes')
+    parser.add_argument('--tls', action='store_true')
+    parser.add_argument('--vision', help='Also test a preinstalled vision model, e.g. qwen3.5:0.8b')
+    parser.add_argument('--screenshots', type=Path)
+    args = parser.parse_args()
+    if args.compose and (args.gateway or args.tls):
+        parser.error('Compose tests include the gateway and run only on loopback HTTP.')
+    if args.screenshots:
+        os.environ['LOCALAI_TEST_SCREENSHOTS'] = str(args.screenshots.resolve())
+    with tempfile.TemporaryDirectory(prefix='test-localai-') as folder:
+        root = Path(folder)
+        with compose_server() if args.compose else server(root, gateway=args.gateway) as base:
+            test_api(base, vision=args.vision)
+            if args.browser:
+                test_browser(base, root)
+        if args.tls:
+            stage_legacy_settings(root)
+            with server(root, {'LOCALAI_KEEP_ALIVE': '3'}, tls=True) as base:
+                test_tls(base, root)
+
+
+if __name__ == '__main__':
+    main()

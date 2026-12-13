@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+import os
 import re
 import time
 import urllib
@@ -60,6 +61,7 @@ from open_webui.models.users import (
     UserStatus,
 )
 from open_webui.utils.access_control import get_permissions, has_permission
+from open_webui.local_sessions import session_hint
 from open_webui.utils.auth import (
     create_api_key,
     create_token,
@@ -83,6 +85,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter()
+_bootstrap_lock = asyncio.Lock()
 
 log = logging.getLogger(__name__)
 
@@ -217,8 +220,8 @@ async def create_session_response(
     )
 
     return {
-        'token': token,
-        'token_type': 'Bearer',
+        'token': session_hint(token),
+        'token_type': 'Cookie',
         'expires_at': expires_at,
         'id': user.id,
         'email': user.email,
@@ -290,8 +293,8 @@ async def get_session_user(
     user_permissions = await get_permissions(user.id, await Config.get('user.permissions'), db=db)
 
     response_data = {
-        'token': token,
-        'token_type': 'Bearer',
+        'token': session_hint(token),
+        'token_type': 'Cookie',
         'expires_at': expires_at,
         'id': user.id,
         'email': user.email,
@@ -902,19 +905,16 @@ async def signup(
     form_data: SignupForm,
     db: AsyncSession = Depends(get_async_session),
 ):
-    has_users = await Users.has_users(db=db)
+    # Serialize first-user creation. The dedicated server uses one worker.
+    if os.environ.get('LOCALAI_SITE_ORIGIN'):
+        raise HTTPException(403, 'Create the first account on the server before enabling LAN access.')
+    async with _bootstrap_lock:
+        if await Users.has_users(db=db):
+            raise HTTPException(403, 'An administrator must create additional accounts.')
+        return await _bootstrap_account(request, response, form_data, db)
 
-    if WEBUI_AUTH:
-        if has_users:
-            if not await Config.get('ui.enable_signup') or not await Config.get('ui.enable_login_form'):
-                raise HTTPException(status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
-        # Don't gate the first admin on ENABLE_SIGNUP: it auto-disables and can persist stale across a DB reset.
-        elif not await Config.get('ui.enable_login_form') and not ENABLE_INITIAL_ADMIN_SIGNUP:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
-    else:
-        if has_users:
-            raise HTTPException(status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.ACCESS_PROHIBITED)
 
+async def _bootstrap_account(request, response, form_data, db):
     if not validate_email_format(form_data.email.lower()):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=ERROR_MESSAGES.INVALID_EMAIL_FORMAT)
 
@@ -1142,11 +1142,10 @@ async def add_user(
                 data={'role': user.role},
             )
 
-            expires_delta = parse_duration(await Config.get('auth.jwt_expiry'))
-            token = create_token(data={'id': user.id}, expires_delta=expires_delta)
+            # Creating an account must never log the administrator in as that user.
             return {
-                'token': token,
-                'token_type': 'Bearer',
+                'token': '',
+                'token_type': 'Cookie',
                 'id': user.id,
                 'email': user.email,
                 'name': user.name,

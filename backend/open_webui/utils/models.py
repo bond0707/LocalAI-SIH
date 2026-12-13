@@ -54,14 +54,7 @@ async def fetch_openai_models(request: Request, user: UserModel = None):
 
 
 async def get_all_base_models(request: Request, user: UserModel = None):
-    config = await Config.get_many('openai.enable', 'ollama.enable')
-    openai_task = fetch_openai_models(request, user) if config.get('openai.enable') else asyncio.sleep(0, result=[])
-    ollama_task = fetch_ollama_models(request, user) if config.get('ollama.enable') else asyncio.sleep(0, result=[])
-    function_task = get_function_models(request)
-
-    openai_models, ollama_models, function_models = await asyncio.gather(openai_task, ollama_task, function_task)
-
-    return function_models + openai_models + ollama_models
+    return await fetch_ollama_models(request, user)
 
 
 async def get_all_models(request, refresh: bool = False, user: UserModel = None):
@@ -83,16 +76,14 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
         base_models = request.app.state.BASE_MODELS
     else:
         base_models = await get_all_base_models(request, user=user)
-        if base_models:
-            request.app.state.BASE_MODELS = base_models
-        else:
-            base_models = request.app.state.BASE_MODELS
+        request.app.state.BASE_MODELS = base_models
 
     # deep copy the base models to avoid modifying the original list
     models = [model.copy() for model in base_models]
 
     # If there are no models, return an empty list
     if len(models) == 0:
+        request.app.state.MODELS = {}
         return []
 
     # One query per type: the global sets are subsets of the active sets, so
@@ -161,8 +152,8 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
             pipe = None
 
             base_model = base_model_lookup.get(custom_model.base_model_id)
-            if base_model is None:
-                base_model = base_model_lookup.get(custom_model.base_model_id.split(':')[0])
+            if not base_model or custom_model.id == 'local-auto':
+                continue
             if base_model:
                 owned_by = base_model.get('owned_by', 'unknown')
                 if 'pipe' in base_model:
@@ -383,6 +374,16 @@ async def get_all_models(request, refresh: bool = False, user: UserModel = None)
 
     log.debug('get_all_models() returned %s models', len(models))
 
+    for model in models:
+        base = base_model_lookup.get((model.get('info') or {}).get('base_model_id')) or model
+        caps = (base.get('ollama') or {}).get('capabilities', [])
+        meta = model.setdefault('info', {}).setdefault('meta', {})
+        features = meta.get('capabilities') or {}
+        features['vision'] = 'vision' in caps and features.get('vision', True)
+        features['builtin_tools'] = 'tools' in caps and features.get('builtin_tools', True)
+        features.update(web_search=False, image_generation=False, terminal=False)
+        meta['capabilities'] = features
+
     models_dict = {model['id']: model for model in models}
     if isinstance(request.app.state.MODELS, RedisDict):
         try:
@@ -412,6 +413,8 @@ async def check_model_access(user, model, model_info=None, db=None):
         if model_info is None or model_info.id != model.get('id'):
             model_info = await Models.get_model_by_id(model.get('id'), db=db)
         if not model_info:
+            if user.role == 'admin' and model.get('ollama') and not model.get('preset'):
+                return
             raise Exception('Model not found')
 
         # One group-membership fetch shared by the direct check and every
@@ -450,7 +453,7 @@ async def get_filtered_models(models, user, db=None):
             if model.get('arena'):
                 continue
             info = model.get('info')
-            if info:
+            if info and info.get('id'):
                 model_infos[model['id']] = info
 
         user_group_ids = {group.id for group in await Groups.get_groups_by_member_id(user.id, db=db)}

@@ -12,14 +12,12 @@ is used (cold start).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-import json
 import logging
 import os
 import re
-from typing import AsyncGenerator, Awaitable, Callable, Optional
 
 import httpx
+from open_webui.local_policy import local_ollama_url
 from pydantic import BaseModel, Field
 
 log = logging.getLogger(__name__)
@@ -231,7 +229,7 @@ class Pipe:
       - classify_intent()            : keyword/regex domain classification
       - get_warm_models()            : poll Ollama GET /api/ps (2s timeout)
       - select_model_from_candidates(): warm-first candidate resolution
-      - pipe()                       : emit status events, stream from /api/chat
+      All inference is dispatched through local_models and the authenticated chat endpoint.
     """
 
     class Valves(BaseModel):
@@ -239,7 +237,7 @@ class Pipe:
             default=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
             description=(
                 "Base URL for local Ollama daemon. "
-                "Use 'http://host.docker.internal:11434' when running inside Docker."
+                "Only numeric loopback addresses are used."
             ),
         )
         GENERAL_MODELS: str = Field(
@@ -253,10 +251,6 @@ class Pipe:
         REASONING_MODELS: str = Field(
             default="deepseek-r1:8b, qwen3.5:9b",
             description="Ordered comma-separated candidates for reasoning/math proofs",
-        )
-        TIMEOUT_SECONDS: float = Field(
-            default=180.0,
-            description="Inference streaming timeout (seconds)",
         )
         PS_TIMEOUT_SECONDS: float = Field(
             default=2.0,
@@ -309,9 +303,9 @@ class Pipe:
         Returns list of model name strings.
         Returns [] on any network failure or timeout (graceful degradation).
         """
-        url = f"{self.valves.OLLAMA_BASE_URL.rstrip('/')}/api/ps"
+        url = f"{local_ollama_url(self.valves.OLLAMA_BASE_URL)}/api/ps"
         try:
-            async with httpx.AsyncClient(timeout=self.valves.PS_TIMEOUT_SECONDS) as client:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.valves.PS_TIMEOUT_SECONDS) as client:
                 resp = await client.get(url)
                 resp.raise_for_status()
                 data = resp.json()
@@ -367,110 +361,3 @@ class Pipe:
     # ------------------------------------------------------------------
     # 4. OpenWebUI Pipe Entry Point
     # ------------------------------------------------------------------
-
-    async def pipe(
-        self,
-        body: dict,
-        __user__: Optional[dict] = None,
-        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
-    ) -> AsyncGenerator[str, None]:
-        """
-        OpenWebUI Pipe handler.
-
-        Flow:
-          1. Extract last user message.
-          2. Classify intent -> category.
-          3. Query /api/ps; select warm model or cold fallback.
-          4. Emit pre-inference status: "Class: <Cat> -> <Model> [Warm/Cold]" (done=False).
-          5. POST /api/chat, stream via httpx.
-          6. On first content chunk emit: "Generating with <Model>" (done=True).
-          7. Yield each content token string.
-          8. Handle ConnectError, TimeoutException, HTTP errors, malformed JSON.
-        """
-        prompt = _extract_prompt_text(body.get("messages", []))
-        category = self.classify_intent(prompt)
-        selected_model, is_warm = await self.select_model(category)
-        warm_label = "Warm" if is_warm else "Cold"
-
-        log.info(
-            f"[WarmAutoRouter] '{category}' -> '{selected_model}' [{warm_label}] "
-            f"(user={(__user__ or {}).get('name', 'anon')})"
-        )
-
-        async def _emit(description: str, done: bool) -> None:
-            if __event_emitter__:
-                try:
-                    await __event_emitter__(
-                        {"type": "status", "data": {"description": description, "done": done}}
-                    )
-                except Exception as e:
-                    log.warning(f"[WarmAutoRouter] Event emitter error: {e}")
-
-        await _emit(f"Class: {category} -> {selected_model} [{warm_label}]", done=False)
-
-        chat_url = f"{self.valves.OLLAMA_BASE_URL.rstrip('/')}/api/chat"
-        payload: dict = {
-            "model": selected_model,
-            "messages": _sanitize_messages(body.get("messages", [])),
-            "stream": True,
-        }
-        if "options" in body and isinstance(body["options"], dict):
-            safe_options = {
-                k: v for k, v in body["options"].items()
-                if isinstance(v, (int, float, str, bool, list)) and k != "format"
-            }
-            if safe_options:
-                payload["options"] = safe_options
-
-        first_chunk_done = False
-
-        try:
-            async with httpx.AsyncClient(timeout=self.valves.TIMEOUT_SECONDS) as client:
-                async with client.stream("POST", chat_url, json=payload) as resp:
-
-                    if resp.status_code != 200:
-                        raw = await resp.aread()
-                        err_msg = f"Ollama HTTP {resp.status_code}: {raw.decode(errors='ignore')}"
-                        log.error(f"[WarmAutoRouter] {err_msg}")
-                        await _emit(f"Failed with {selected_model}", done=True)
-                        yield f"[Router Error] {err_msg}"
-                        return
-
-                    async for line in resp.aiter_lines():
-                        line = line.strip()
-                        if not line:
-                            continue
-
-                        try:
-                            chunk = json.loads(line)
-                        except json.JSONDecodeError:
-                            log.warning(f"[WarmAutoRouter] Malformed JSON chunk skipped: {line[:120]}")
-                            continue
-
-                        content = chunk.get("message", {}).get("content", "")
-
-                        if content:
-                            if not first_chunk_done:
-                                await _emit(f"Generating with {selected_model}", done=True)
-                                first_chunk_done = True
-                            yield content
-
-                        if chunk.get("done", False):
-                            break
-
-        except httpx.ConnectError as exc:
-            msg = f"Cannot connect to Ollama at '{self.valves.OLLAMA_BASE_URL}': {exc}"
-            log.error(f"[WarmAutoRouter] {msg}")
-            await _emit("Ollama connection failed", done=True)
-            yield f"\n[Router Error] {msg}"
-
-        except httpx.TimeoutException as exc:
-            msg = f"Inference timed out after {self.valves.TIMEOUT_SECONDS}s: {exc}"
-            log.error(f"[WarmAutoRouter] {msg}")
-            await _emit("Generation timed out", done=True)
-            yield f"\n[Router Error] {msg}"
-
-        except Exception as exc:
-            log.exception(f"[WarmAutoRouter] Unexpected streaming error: {exc}")
-            await _emit(f"Unexpected error: {exc}", done=True)
-            yield f"\n[Router Error] {exc}"

@@ -8,9 +8,6 @@ import time
 
 import pycrdt as Y
 import socketio
-from open_webui.config import (
-    CORS_ALLOW_ORIGIN,
-)
 from open_webui.env import (
     ENABLE_WEBSOCKET_SUPPORT,
     GLOBAL_LOG_LEVEL,
@@ -38,7 +35,8 @@ from open_webui.models.users import UserNameResponse, Users
 from open_webui.socket.utils import RedisDict, RedisLock, YdocManager
 from open_webui.tasks import create_task, stop_item_tasks
 from open_webui.utils.access_control import has_permission
-from open_webui.utils.auth import get_verified_user_by_token
+from open_webui.local_sessions import cookie_for_hint, logins
+from open_webui.utils.auth import decode_token, get_verified_user_by_id, get_verified_user_by_token
 from open_webui.utils.chat_id import is_saved_chat_id
 from open_webui.utils.json_codec import SOCKETIO_JSON
 from open_webui.utils.misc import get_output_text
@@ -57,7 +55,8 @@ log = logging.getLogger(__name__)
 REDIS = None
 
 # Configure CORS for Socket.IO
-SOCKETIO_CORS_ORIGINS = '*' if CORS_ALLOW_ORIGIN == ['*'] else CORS_ALLOW_ORIGIN
+# The outer LocalHTTPMiddleware verifies exact origins, including WebSockets.
+SOCKETIO_CORS_ORIGINS = None
 
 
 def get_room_sid_map(manager, namespace: str, room: str):
@@ -343,23 +342,20 @@ async def enter_room_for_users(room: str, user_ids: list[str]):
         log.debug('Failed to make users %s join room %s: %s', user_ids, room, e)
 
 
-async def disconnect_user_sessions(user_id: str):
-    """Disconnect all Socket.IO sessions belonging to a user.
+# Credentials are never put in the user records returned to clients.
+_socket_logins: dict[str, tuple[str, asyncio.TimerHandle]] = {}
 
-    Call this when a user's role is changed or the user is deleted so that
-    stale role/permission data cached in SESSION_POOL is invalidated.
-    The client will automatically reconnect and re-authenticate with
-    fresh data from the database.
-    """
+
+async def disconnect_user_sessions(user_id: str, jti: str | None = None):
+    """Drop the affected login, or all sockets after a role or password change."""
     session_ids = get_session_ids_by_user_id(user_id)
     for sid in session_ids:
+        if jti is not None and _socket_logins.get(sid, (None,))[0] != jti:
+            continue
         try:
             await sio.disconnect(sid)
         except Exception:
             log.exception('Failed to disconnect session %s for user %s', sid, user_id)
-
-    if session_ids:
-        log.info('Requested disconnect of %s session(s) for user %s', len(session_ids), user_id)
 
 
 @sio.on('usage')
@@ -378,70 +374,36 @@ async def usage(sid, data):
 
 @sio.event
 async def connect(sid, environ, auth):
-    user = None
-    if auth and 'token' in auth:
-        scope = (environ or {}).get('asgi.scope') or {}
-        fastapi_app = scope.get('app')
-        redis = getattr(getattr(fastapi_app, 'state', None), 'redis', None) or REDIS
-        user = await get_verified_user_by_token(auth['token'], redis)
+    scope = environ.get('asgi.scope')
+    if not scope or not isinstance(auth, dict):
+        return False
+    token = cookie_for_hint(scope, auth.get('token'))
+    if not token:
+        return False
+    user = await get_verified_user_by_token(token)
+    claims = decode_token(token)
+    if not user or not logins.active(claims):
+        return False
 
-        if user:
-            socket_user = {
-                **user.model_dump(
-                    exclude=[
-                        'profile_image_url',
-                        'profile_banner_image_url',
-                        'date_of_birth',
-                        'bio',
-                        'gender',
-                    ]
-                ),
-                'last_seen_at': int(time.time()),
-            }
-            SESSION_POOL[sid] = socket_user
-            await sio.save_session(sid, {'user': socket_user})
-            await sio.enter_room(sid, f'user:{user.id}')
+    socket_user = {
+        **user.model_dump(include={'id', 'name', 'role'}),
+        'last_seen_at': int(time.time()),
+    }
+    SESSION_POOL[sid] = socket_user
+    timer = asyncio.get_running_loop().call_later(
+        max(0, claims['exp'] - time.time()), lambda: asyncio.create_task(sio.disconnect(sid))
+    )
+    _socket_logins[sid] = (claims['jti'], timer)
+    await sio.save_session(sid, {'user': socket_user})
+    await sio.enter_room(sid, f'user:{user.id}')
 
 
 @sio.on('user-join')
 async def user_join(sid, data):
-    auth = data.get('auth')
-    if not auth or 'token' not in auth:
-        return
-
-    environ = sio.get_environ(sid) or {}
-    scope = environ.get('asgi.scope') or {}
-    fastapi_app = scope.get('app')
-    redis = getattr(getattr(fastapi_app, 'state', None), 'redis', None) or REDIS
-    user = await get_verified_user_by_token(auth['token'], redis)
-    if not user:
-        return
-
-    socket_user = {
-        **user.model_dump(
-            exclude=[
-                'profile_image_url',
-                'profile_banner_image_url',
-                'date_of_birth',
-                'bio',
-                'gender',
-            ]
-        ),
-        'last_seen_at': int(time.time()),
-    }
-
-    SESSION_POOL[sid] = socket_user
-    await sio.save_session(sid, {'user': socket_user})
-    await sio.enter_room(sid, f'user:{user.id}')
-
-    # Join all the channels only if user has channels permission
-    if user.role == 'admin' or await has_permission(user.id, 'features.channels'):
-        channels = await Channels.get_channels_by_user_id(user.id)
-        log.debug('channels=%r', channels)
-        for channel in channels:
-            await sio.enter_room(sid, f'channel:{channel.id}')
-
-    return {'id': user.id, 'name': user.name}
+    # A socket stays bound to the original authenticated account.
+    user = SESSION_POOL.get(sid)
+    if user:
+        return {'id': user['id'], 'name': user['name']}
 
 
 @sio.on('heartbeat')
@@ -452,39 +414,9 @@ async def heartbeat(sid, data):
         await Users.update_last_active_by_id(user['id'])
 
 
-@sio.on('join-channels')
-async def join_channel(sid, data):
-    auth = data['auth'] if 'auth' in data else None
-    if not auth or 'token' not in auth:
-        return
-
-    environ = sio.get_environ(sid) or {}
-    scope = environ.get('asgi.scope') or {}
-    fastapi_app = scope.get('app')
-    redis = getattr(getattr(fastapi_app, 'state', None), 'redis', None) or REDIS
-    user = await get_verified_user_by_token(auth['token'], redis)
-    if not user:
-        return
-
-    # Join all the channels only if user has channels permission
-    if user.role == 'admin' or await has_permission(user.id, 'features.channels'):
-        channels = await Channels.get_channels_by_user_id(user.id)
-        log.debug('channels=%r', channels)
-        for channel in channels:
-            await sio.enter_room(sid, f'channel:{channel.id}')
-
-
 @sio.on('join-note')
 async def join_note(sid, data):
-    auth = data['auth'] if 'auth' in data else None
-    if not auth or 'token' not in auth:
-        return
-
-    environ = sio.get_environ(sid) or {}
-    scope = environ.get('asgi.scope') or {}
-    fastapi_app = scope.get('app')
-    redis = getattr(getattr(fastapi_app, 'state', None), 'redis', None) or REDIS
-    user = await get_verified_user_by_token(auth['token'], redis)
+    user = await get_verified_user_by_id(get_user_id_from_session_pool(sid))
     if not user:
         return
 
@@ -494,8 +426,7 @@ async def join_note(sid, data):
         return
 
     if (
-        user.role != 'admin'
-        and user.id != note.user_id
+        user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,
             resource_type='note',
@@ -508,35 +439,6 @@ async def join_note(sid, data):
 
     log.debug('Joining note %s for user %s', note.id, user.id)
     await sio.enter_room(sid, f'note:{note.id}')
-
-
-@sio.on('events:channel')
-async def channel_events(sid, data):
-    room = f'channel:{data["channel_id"]}'
-    if sid not in (get_room_sid_map(sio.manager, '/', room) or {}):
-        return
-
-    event_data = data['data']
-    event_type = event_data['type']
-
-    user = SESSION_POOL.get(sid)
-
-    if not user:
-        return
-
-    if event_type == 'typing':
-        await sio.emit(
-            'events:channel',
-            {
-                'channel_id': data['channel_id'],
-                'message_id': data.get('message_id', None),
-                'data': event_data,
-                'user': UserNameResponse(**user).model_dump(),
-            },
-            room=room,
-        )
-    elif event_type == 'last_read_at':
-        await Channels.update_member_last_read_at(data['channel_id'], user['id'])
 
 
 async def get_folder_unread_counts(user_id: str) -> dict[str, int]:
@@ -636,8 +538,7 @@ async def ydoc_document_join(sid, data):
                 return
 
             if (
-                user.get('role') != 'admin'
-                and user.get('id') != note.user_id
+                user.get('id') != note.user_id
                 and not await AccessGrants.has_access(
                     user_id=user.get('id'),
                     resource_type='note',
@@ -709,8 +610,7 @@ async def document_save_handler(document_id, data, user):
             return
 
         if (
-            user.get('role') != 'admin'
-            and user.get('id') != note.user_id
+            user.get('id') != note.user_id
             and not await AccessGrants.has_access(
                 user_id=user.get('id'),
                 resource_type='note',
@@ -793,8 +693,7 @@ async def yjs_document_update(sid, data):
                 return
 
             if (
-                user.get('role') != 'admin'
-                and user.get('id') != note.user_id
+                user.get('id') != note.user_id
                 and not await AccessGrants.has_access(
                     user_id=user.get('id'),
                     resource_type='note',
@@ -907,6 +806,9 @@ async def yjs_awareness_update(sid, data):
 
 @sio.event
 async def disconnect(sid, reason=None):
+    login = _socket_logins.pop(sid, None)
+    if login:
+        login[1].cancel()
     if sid in SESSION_POOL:
         del SESSION_POOL[sid]
 

@@ -271,7 +271,7 @@
 	</div>
 
 	<div class="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
-		{#if !selectionOnly && $user?.role === 'admin' && item.model?.owned_by === 'ollama'}
+		{#if !selectionOnly && $user?.role === 'admin' && item.model?.owned_by === 'ollama' && !item.model?.preset}
 			{@const actionInProgress = modelActionInProgress?.model === item.value}
 			<Tooltip
 				content={actionInProgress

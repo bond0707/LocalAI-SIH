@@ -34,6 +34,7 @@ from open_webui.env import (
     WEBUI_NAME,
     log,
 )
+from open_webui.local_policy import fixed_settings
 from open_webui.models.config import Config
 from open_webui.utils.json_codec import JSONCodec
 
@@ -73,7 +74,7 @@ def run_migrations():
 
         command.upgrade(alembic_cfg, 'head')
     except Exception as e:
-        log.exception(f'Error running migrations: {e}')
+        raise RuntimeError('Database migration failed. Restore a backup before retrying.') from e
 
 
 if ENABLE_DB_MIGRATIONS:
@@ -93,54 +94,9 @@ async def import_legacy_config_json():
 # Static DIR
 ####################################
 
-STATIC_DIR = Path(os.getenv('STATIC_DIR', OPEN_WEBUI_DIR / 'static')).resolve()
-
-try:
-    if STATIC_DIR.exists():
-        for item in STATIC_DIR.iterdir():
-            if item.is_file() or item.is_symlink():
-                try:
-                    item.unlink()
-                except Exception as e:
-                    pass
-except Exception as e:
-    pass
-
-for file_path in (FRONTEND_BUILD_DIR / 'static').glob('**/*'):
-    if file_path.is_file():
-        target_path = STATIC_DIR / file_path.relative_to((FRONTEND_BUILD_DIR / 'static'))
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.copyfile(file_path, target_path)
-        except Exception as e:
-            logging.error(f'An error occurred: {e}')
-
-# LICENSE covers copied Open WebUI logo/favicon assets.
-# Do not alter, remove, obscure, or replace them except as LICENSE permits:
-# https://docs.openwebui.com/license.
-frontend_favicon = FRONTEND_BUILD_DIR / 'static' / 'favicon.png'
-
-if frontend_favicon.exists():
-    try:
-        shutil.copyfile(frontend_favicon, STATIC_DIR / 'favicon.png')
-    except Exception as e:
-        logging.error(f'An error occurred: {e}')
-
-frontend_splash = FRONTEND_BUILD_DIR / 'static' / 'splash.png'
-
-if frontend_splash.exists():
-    try:
-        shutil.copyfile(frontend_splash, STATIC_DIR / 'splash.png')
-    except Exception as e:
-        logging.error(f'An error occurred: {e}')
-
-frontend_loader = FRONTEND_BUILD_DIR / 'static' / 'loader.js'
-
-if frontend_loader.exists():
-    try:
-        shutil.copyfile(frontend_loader, STATIC_DIR / 'loader.js')
-    except Exception as e:
-        logging.error(f'An error occurred: {e}')
+# LICENSE covers the Open WebUI logo/favicon assets served directly from
+# the compiled static directory. https://docs.openwebui.com/license.
+from open_webui.env import STATIC_DIR
 
 
 # --- Storage Provider ---
@@ -190,7 +146,7 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 # https://docs.openwebui.com/license.
 CUSTOM_NAME = os.getenv('CUSTOM_NAME', '')
 
-if CUSTOM_NAME:
+if CUSTOM_NAME and not OFFLINE_MODE:
     try:
         r = requests.get(f'https://api.openwebui.com/api/v1/custom/{CUSTOM_NAME}')
         data = r.json()
@@ -286,7 +242,7 @@ def _resolve_ollama_base_url(url: str) -> str:
 
 # Auto-resolve Ollama port when no explicit URL was provided by the user.
 # The Dockerfile default is "/ollama" which the block above rewrites to :11434.
-if os.getenv('OLLAMA_BASE_URL', '') in ('', '/ollama') and not os.getenv('OLLAMA_BASE_URLS', ''):
+if not OFFLINE_MODE and os.getenv('OLLAMA_BASE_URL', '') in ('', '/ollama') and not os.getenv('OLLAMA_BASE_URLS', ''):
     OLLAMA_BASE_URL = _resolve_ollama_base_url(OLLAMA_BASE_URL)
 
 
@@ -3236,12 +3192,10 @@ DEFAULT_CONFIG = {
 ENABLE_PERSISTENT_CONFIG = os.getenv('ENABLE_PERSISTENT_CONFIG', 'True').lower() == 'true'
 ENABLE_OAUTH_PERSISTENT_CONFIG = os.getenv('ENABLE_OAUTH_PERSISTENT_CONFIG', 'False').lower() == 'true'
 
+DEFAULT_CONFIG.update(fixed_settings())
 Config.configure(
+    fixed_keys=frozenset(fixed_settings()),
     defaults=DEFAULT_CONFIG,
     enable_persistent=ENABLE_PERSISTENT_CONFIG,
     enable_oauth_persistent=ENABLE_OAUTH_PERSISTENT_CONFIG,
 )
-
-if ENABLE_DB_MIGRATIONS:
-    run_migrations()
-

@@ -25,9 +25,6 @@
 	import Files from './InputMenu/Files.svelte';
 	import Notes from './InputMenu/Notes.svelte';
 	import Knowledge from './InputMenu/Knowledge.svelte';
-	import AttachWebpageModal from './AttachWebpageModal.svelte';
-	import GlobeAlt from '$lib/components/icons/GlobeAlt.svelte';
-
 	const i18n = getContext('i18n');
 
 	export let files = [];
@@ -37,12 +34,12 @@
 
 	export let screenCaptureHandler: Function;
 	export let uploadFilesHandler: Function;
+	export let scanTextHandler: () => void;
 	export let inputFilesHandler: Function;
 
 	export let uploadGoogleDriveHandler: Function;
 	export let uploadOneDriveHandler: Function;
 
-	export let onUpload: Function;
 	export let onClose: Function;
 	export let toolApprovalMode = 'full';
 	export let onToolApprovalModeChange: Function = () => {};
@@ -50,7 +47,6 @@
 	let show = false;
 	let tab = '';
 
-	let showAttachWebpageModal = false;
 	const toolApprovalModes = [
 		{
 			value: 'full',
@@ -69,8 +65,6 @@
 		fileUploadCapableModels.length === selectedModels.length &&
 		($user?.role === 'admin' || $user?.permissions?.chat?.file_upload);
 
-	let webUploadEnabled = true;
-	$: webUploadEnabled = $user?.role === 'admin' || ($user?.permissions?.chat?.web_upload ?? true);
 	$: toolPermissionsEnabled = $config?.features?.enable_tool_permissions ?? false;
 
 	$: if (!fileUploadEnabled && files.length > 0) {
@@ -78,7 +72,7 @@
 	}
 
 	const detectMobile = () => {
-		const userAgent = navigator.userAgent || navigator.vendor || window.opera;
+		const userAgent = navigator.userAgent || navigator.vendor || '';
 		return /android|iphone|ipad|ipod|windows phone/i.test(userAgent);
 	};
 
@@ -105,13 +99,6 @@
 		show = false;
 	};
 </script>
-
-<AttachWebpageModal
-	bind:show={showAttachWebpageModal}
-	onSubmit={(e) => {
-		onUpload(e);
-	}}
-/>
 
 <!-- Hidden file input used to open the camera on mobile -->
 <input
@@ -209,6 +196,19 @@
 							<div class="line-clamp-1">{$i18n.t('Upload Files')}</div>
 						</button>
 					</Tooltip>
+                    {#if fileUploadEnabled}
+                        <button
+                            class="flex w-full gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] hover:bg-gray-50/40 dark:hover:bg-gray-800/40 rounded-xl"
+                            type="button"
+                            on:click={() => {
+                                show = false;
+                                scanTextHandler();
+                            }}
+                        >
+                            <DocumentArrowUp />
+                            <span>Scan text (OCR)</span>
+                        </button>
+                    {/if}
 
 					<Tooltip
 						content={fileUploadCapableModels.length !== selectedModels.length
@@ -240,29 +240,6 @@
 						>
 							<Camera />
 							<div class=" line-clamp-1">{$i18n.t('Capture')}</div>
-						</button>
-					</Tooltip>
-
-					<Tooltip
-						content={!webUploadEnabled
-							? $i18n.t('You do not have permission to upload web content.')
-							: ''}
-						className="w-full"
-					>
-						<button
-							class="flex w-full gap-2 items-center h-[1.6875rem] px-2 text-[0.8125rem] font-normal select-none cursor-pointer hover:bg-gray-50/40 dark:hover:bg-gray-800/40 rounded-xl {!webUploadEnabled
-								? 'opacity-50'
-								: ''}"
-							type="button"
-							on:click={() => {
-								if (webUploadEnabled) {
-									showAttachWebpageModal = true;
-									show = false;
-								}
-							}}
-						>
-							<GlobeAlt />
-							<div class="line-clamp-1">{$i18n.t('Attach Webpage')}</div>
 						</button>
 					</Tooltip>
 

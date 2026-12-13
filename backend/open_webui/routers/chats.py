@@ -680,7 +680,7 @@ async def export_single_chat_stats(
             )
 
         # Verify the chat belongs to the user (unless admin)
-        if chat.user_id != user.id and user.role != 'admin':
+        if chat.user_id != user.id:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1419,7 +1419,7 @@ async def update_chat_message_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    if chat.user_id != user.id and user.role != 'admin':
+    if chat.user_id != user.id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1480,7 +1480,7 @@ async def delete_chat_message_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    if chat.user_id != user.id and user.role != 'admin':
+    if chat.user_id != user.id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1528,7 +1528,7 @@ async def send_chat_message_event_by_id(
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
         )
 
-    if chat.user_id != user.id and user.role != 'admin':
+    if chat.user_id != user.id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -1573,15 +1573,12 @@ async def delete_chat_by_id(
 ):
     # Authorize before any side effect: cancelling a chat's in-flight tasks must
     # not be reachable for a chat the caller may not delete.
-    if user.role == 'admin':
-        chat = await Chats.get_chat_by_id(id, db=db)
-    else:
-        if not await has_permission(user.id, 'chat.delete', await Config.get('user.permissions')):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
-            )
-        chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
+    if user.role != 'admin' and not await has_permission(user.id, 'chat.delete', await Config.get('user.permissions')):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
+        )
+    chat = await Chats.get_chat_by_id_and_user_id(id, user.id, db=db)
 
     if not chat:
         raise HTTPException(
@@ -1599,10 +1596,7 @@ async def delete_chat_by_id(
         await stop_item_tasks(request.app.state.redis, child_id)
         await Chats.delete_chat_by_id_and_user_id(child_id, chat.user_id)
 
-    if user.role == 'admin':
-        result = await Chats.delete_chat_by_id(id, db=db)
-    else:
-        result = await Chats.delete_chat_by_id_and_user_id(id, user.id, db=db)
+    result = await Chats.delete_chat_by_id_and_user_id(id, user.id, db=db)
 
     if result:
         await publish_event(

@@ -29,9 +29,7 @@ from open_webui.env import (
     AIOHTTP_CLIENT_ALLOW_REDIRECTS,
     AIOHTTP_CLIENT_SESSION_SSL,
     AIOHTTP_CLIENT_TIMEOUT,
-    BYPASS_RETRIEVAL_ACCESS_CONTROL,
     ENABLE_FORWARD_USER_INFO_HEADERS,
-    ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS,
     OFFLINE_MODE,
 )
 from open_webui.models.access_grants import AccessGrants
@@ -44,7 +42,6 @@ from open_webui.models.config import Config
 from open_webui.models.users import UserModel
 from open_webui.retrieval.loaders.youtube import YoutubeLoader
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
-from open_webui.retrieval.external import retrieve_external_knowledge
 from open_webui.retrieval.vector.factory import VECTOR_DB_CLIENT
 from open_webui.retrieval.vector.main import GetResult, SearchResult
 from open_webui.retrieval.web.utils import get_web_loader
@@ -231,64 +228,7 @@ def _is_text_content_type(content_type: str) -> bool:
 
 
 async def get_content_from_url(request, url: str) -> str:
-    loader_config = await get_loader_config()
-
-    # The rest of this function performs synchronous, blocking work: an SSRF-guarded
-    # `requests` probe and a synchronous document loader (`loader.load()`). Run it in a
-    # worker thread so the event loop stays free while waiting on network/parsing.
-    return await asyncio.to_thread(_get_content_from_url_sync, request, url, loader_config)
-
-
-def _get_content_from_url_sync(request, url: str, loader_config):
-    from open_webui.retrieval.web.utils import validate_url, get_ssrf_safe_requests_session
-
-    # Validate URL before making any request (blocks private IPs, non-HTTP, filter list)
-    validate_url(url)
-
-    # YouTube URLs (including youtu.be short links) should go straight to
-    # YoutubeLoader, which uses youtube-transcript-api and never needs the
-    # HTTP response body.  Probing the URL first is harmful for short URLs:
-    # youtu.be returns a 303 redirect with Content-Type: application/binary
-    # when allow_redirects=False, causing the binary-content path to run
-    # and produce empty docs → HTTP 400.
-    if is_youtube_url(url):
-        loader = get_loader(request, url, loader_config)
-        docs = loader.load()
-        content = ' '.join([doc.page_content for doc in docs])
-        return content, docs
-
-    # Streamed GET to check Content-Type without downloading the body.
-    # allow_redirects=False prevents redirect-based SSRF: validate_url() above is
-    # called on the originally-submitted URL only; following 3xx redirects without
-    # re-validation would let an attacker reach private IPs (RFC1918, loopback,
-    # cloud-metadata 169.254.169.254) via a public host that redirects internally.
-    try:
-        # Probe through the connect-time SSRF guard; bare requests.get re-resolves (DNS-rebinding gap).
-        session = get_ssrf_safe_requests_session()
-        response = session.get(url, stream=True, timeout=30, allow_redirects=AIOHTTP_CLIENT_ALLOW_REDIRECTS)
-        response.raise_for_status()
-        content_type = response.headers.get('Content-Type', '')
-    except Exception:
-        content_type = ''
-        response = None
-
-    # Text / HTML / unknown — use the configured web loader
-    if response is None or _is_text_content_type(content_type):
-        if response is not None:
-            response.close()
-        loader = get_loader(request, url, loader_config)
-        docs = loader.load()
-        content = ' '.join([doc.page_content for doc in docs])
-        return content, docs
-
-    # Binary content (PDF, DOCX, XLSX, PPTX, etc.) — download and extract
-    try:
-        return _extract_text_from_binary_response(request, response, url, loader_config)
-    finally:
-        response.close()
-
-
-CHUNK_HASH_KEY = '_chunk_hash'
+    raise ValueError('Remote content is unavailable. Upload a local file or paste its text.')
 
 
 def _content_hash(text: str) -> str:
@@ -1025,39 +965,6 @@ async def agenerate_azure_openai_batch_embeddings(
                 raise ValueError("Unexpected Azure OpenAI embeddings response: missing 'data' key")
 
 
-def generate_ollama_batch_embeddings(
-    model: str,
-    texts: list[str],
-    url: str,
-    key: str = '',
-    prefix: str = None,
-    user: UserModel = None,
-) -> list[list[float]]:
-    log.debug('generate_ollama_batch_embeddings:model %s batch size: %s', model, len(texts))
-    json_data = {'input': texts, 'model': model, 'truncate': True}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        json_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
-
-    headers = get_json_bearer_headers(key)
-    if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-        headers = include_user_info_headers(headers, user)
-
-    r = requests.post(
-        f'{url}/api/embed',
-        headers=headers,
-        json=json_data,
-    )
-    if r.status_code != 200:
-        error_detail = r.json().get('error', r.text)
-        raise Exception(f'Ollama embed error ({r.status_code}): {error_detail}')
-    data = r.json()
-
-    if 'embeddings' in data:
-        return data['embeddings']
-    else:
-        raise ValueError("Unexpected Ollama embeddings response: missing 'embeddings' key")
-
-
 async def agenerate_ollama_batch_embeddings(
     model: str,
     texts: list[str],
@@ -1066,33 +973,23 @@ async def agenerate_ollama_batch_embeddings(
     prefix: str = None,
     user: UserModel = None,
 ) -> list[list[float]]:
-    log.debug('agenerate_ollama_batch_embeddings:model %s batch size: %s', model, len(texts))
-    form_data = {'input': texts, 'model': model, 'truncate': True}
-    if isinstance(RAG_EMBEDDING_PREFIX_FIELD_NAME, str) and isinstance(prefix, str):
-        form_data[RAG_EMBEDDING_PREFIX_FIELD_NAME] = prefix
+    from open_webui import local_models
 
-    headers = get_json_bearer_headers(key)
-    if ENABLE_FORWARD_USER_INFO_HEADERS and user:
-        headers = include_user_info_headers(headers, user)
-
-    async with aiohttp.ClientSession(
-        trust_env=True, timeout=aiohttp.ClientTimeout(total=AIOHTTP_CLIENT_TIMEOUT)
-    ) as session:
-        async with session.post(
-            f'{url}/api/embed',
-            headers=headers,
-            json=form_data,
-            ssl=AIOHTTP_CLIENT_SESSION_SSL,
-        ) as r:
-            if r.status != 200:
-                error_data = await r.json()
-                error_detail = error_data.get('error', str(error_data))
-                raise Exception(f'Ollama embed error ({r.status}): {error_detail}')
-            data = await r.json()
-            if 'embeddings' in data:
-                return data['embeddings']
-            else:
-                raise ValueError("Unexpected Ollama embeddings response: missing 'embeddings' key")
+    if url.rstrip('/') != local_models.endpoint() or key:
+        raise ValueError('Only the local embedding engine is available.')
+    form = {'input': texts, 'model': model, 'truncate': True, 'keep_alive': local_models.IDLE}
+    if RAG_EMBEDDING_PREFIX_FIELD_NAME == 'prefix' and isinstance(prefix, str):
+        form['prefix'] = prefix
+    release = await local_models.queue.enter(user.id if user else 'local-index')
+    try:
+        async with local_models.client() as session:
+            await local_models.installed(session, model, 'embedding')
+            result = await local_models._read(session, '/api/embed', form, timeout=180)
+            if len(result.get('embeddings', [])) != len(texts):
+                raise ValueError('Unexpected local embedding count.')
+            return result['embeddings']
+    finally:
+        release()
 
 
 def get_embedding_function(
@@ -1270,23 +1167,10 @@ async def filter_accessible_collections(
     user: UserModel,
     access_type: str = 'read',
 ) -> set[str]:
-    """
-    Return only the collection names the user is allowed to access.
-    Admins bypass all checks.  For non-admins the policy is:
-
-      - any name with characters outside [A-Za-z0-9_-] → rejected
-      - file-*          → validated via has_access_to_file
-      - user-memory-*   → must match user's own memory collection
-      - web-search-*    → ephemeral per-query collections, owner-bound to web-search-{user.id}-*
-      - knowledge-bases → always denied (system meta-collection)
-      - everything else → if the name matches a knowledge base, validated
-                          via Knowledges.check_access_by_user_id; if no
-                          such KB exists, denied by default.  When
-                          ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS is True,
-                          the name is treated as a legacy/ephemeral
-                          collection and allowed.
-    """
-    # Applied before the admin bypass — malformed names should never reach the vector store.
+    """Allow only named, authorized local collections for any role."""
+    if not user:
+        return set()
+    # Malformed names should never reach the vector store.
     safe_names = {n for n in collection_names if _is_safe_collection_name(n)}
     rejected = collection_names - safe_names
     if rejected:
@@ -1296,13 +1180,10 @@ async def filter_accessible_collections(
             getattr(user, 'id', '<unknown>'),
         )
 
-    if user.role == 'admin':
-        return safe_names
-
     validated = set()
     for name in safe_names:
         if name == 'knowledge-bases':
-            # System meta-collection — never exposed to non-admins.
+            # System meta-collection — never exposed directly.
             continue
         elif name.startswith('file-'):
             file_id = name[len('file-') :]
@@ -1311,23 +1192,10 @@ async def filter_accessible_collections(
         elif name.startswith('user-memory-'):
             if name == f'user-memory-{user.id}':
                 validated.add(name)
-        elif name.startswith('web-search-'):
-            # Ephemeral per-query collections, owner-bound: process_web_search mints
-            # them as web-search-{user.id}-<hash>, so only the creator may read/write.
-            if name.startswith(f'web-search-{user.id}-'):
-                validated.add(name)
-        else:
-            # May be a knowledge-base ID or a legacy/ephemeral collection.
-            # If it IS a KB, enforce access control.  If no such KB
-            # exists, the behaviour depends on
-            # ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS:
-            #   False (default) — deny (closes the unscoped namespace)
-            #   True  — allow (preserves legacy behaviour)
-            if await Knowledges.check_access_by_user_id(name, user.id, permission=access_type):
-                validated.add(name)
-            elif ENABLE_RETRIEVAL_UNSCOPED_COLLECTIONS and not await Knowledges.get_knowledge_by_id(name):
-                # Not a KB at all — legacy/ephemeral collection, allow
-                validated.add(name)
+        elif not name.startswith('web-search-') and await Knowledges.check_access_by_user_id(
+            name, user.id, permission=access_type
+        ):
+            validated.add(name)
     return validated
 
 
@@ -1345,7 +1213,8 @@ async def get_sources_from_items(
     full_context=False,
     user: UserModel | None = None,
 ):
-    log.debug('items: %s %s %s %s %s', items, queries, embedding_function, reranking_function, full_context)
+    if not user:
+        return []
 
     bypass_embedding_and_retrieval = await Config.get('rag.bypass_embedding_and_retrieval')
     extracted_collections = []
@@ -1363,7 +1232,7 @@ async def get_sources_from_items(
         expanded_folders.add(folder_id)
 
         folder = await Folders.get_folder_by_id(folder_id)
-        if folder and (user.role == 'admin' or await has_folder_access(user.id, folder, 'read', db=None)):
+        if folder and (await has_folder_access(user.id, folder, 'read', db=None)):
             files = await get_owner_accessible_folder_files(folder)
             folder_items.update((entry.get('type'), entry.get('id')) for entry in files if isinstance(entry, dict))
             items.extend(files)
@@ -1372,43 +1241,22 @@ async def get_sources_from_items(
         query_result = None
         collection_names = []
 
-        if item.get('type') == 'text':
-            # Raw Text
-            # Used during temporary chat file uploads or web page & youtube attachements
-
-            if item.get('context') == 'full':
-                if item.get('file'):
-                    # if item has file data, use it
-                    query_result = {
-                        'documents': [[item.get('file', {}).get('data', {}).get('content')]],
-                        'metadatas': [[item.get('file', {}).get('meta', {})]],
-                    }
-
-            if query_result is None:
-                # Fallback
-                if item.get('collection_name'):
-                    # If item has a collection name, use it
-                    collection_names.append(item.get('collection_name'))
-                elif item.get('file'):
-                    # If item has file data, use it
-                    query_result = {
-                        'documents': [[item.get('file', {}).get('data', {}).get('content')]],
-                        'metadatas': [[item.get('file', {}).get('meta', {})]],
-                    }
-                else:
-                    # Fallback to item content
-                    query_result = {
-                        'documents': [[item.get('content')]],
-                        'metadatas': [[{'file_id': item.get('id'), 'name': item.get('name')}]],
-                    }
+        if item.get('type') in {'text', 'doc'}:
+            # Pasted and reviewed OCR text is self-contained. Never follow a
+            # collection name, URL or local path embedded in the attachment.
+            content = item.get('content') or ((item.get('file') or {}).get('data') or {}).get('content')
+            if isinstance(content, str) and content:
+                query_result = {
+                    'documents': [[content]],
+                    'metadatas': [[{'name': item.get('name') or 'Attached text'}]],
+                }
 
         elif item.get('type') == 'note':
             # Note Attached
             note = await Notes.get_note_by_id(item.get('id'))
 
             if note and (
-                user.role == 'admin'
-                or note.user_id == user.id
+                note.user_id == user.id
                 or await AccessGrants.has_access(
                     user_id=user.id,
                     resource_type='note',
@@ -1425,7 +1273,7 @@ async def get_sources_from_items(
         elif item.get('type') == 'chat':
             # Chat Attached
             chat = await Chats.get_chat_by_id(item.get('id'))
-            has_read_access = bool(chat and (user.role == 'admin' or chat.user_id == user.id))
+            has_read_access = bool(chat and (chat.user_id == user.id))
 
             if chat and not has_read_access:
                 has_read_access = await AccessGrants.has_access(
@@ -1459,171 +1307,43 @@ async def get_sources_from_items(
                         'metadatas': [[{'file_id': chat.id, 'name': chat.title}]],
                     }
 
-        elif item.get('type') == 'url':
-            content, docs = await get_content_from_url(request, item.get('url'))
-            if docs:
-                query_result = {
-                    'documents': [[content]],
-                    'metadatas': [[{'url': item.get('url'), 'name': item.get('url')}]],
-                }
         elif item.get('type') == 'file':
+            file_id = item.get('id')
+            if not file_id or not (
+                ('file', file_id) in folder_items or await has_access_to_file(file_id, 'read', user)
+            ):
+                continue
             if item.get('context') == 'full' or bypass_embedding_and_retrieval:
-                if item.get('file', {}).get('data', {}).get('content', ''):
-                    # Manual Full Mode Toggle
-                    # Used from chat file modal, we can assume that the file content will be available from item.get("file").get("data", {}).get("content")
+                file = await Files.get_file_by_id(file_id)
+                if file:
                     query_result = {
-                        'documents': [[item.get('file', {}).get('data', {}).get('content', '')]],
-                        'metadatas': [
-                            [
-                                {
-                                    'file_id': item.get('id'),
-                                    'name': item.get('name'),
-                                    **item.get('file').get('data', {}).get('metadata', {}),
-                                }
-                            ]
-                        ],
+                        'documents': [[(file.data or {}).get('content', '')]],
+                        'metadatas': [[{'file_id': file_id, 'name': file.filename, 'source': file.filename}]],
                     }
-                elif item.get('id'):
-                    file_object = await Files.get_file_by_id(item.get('id'))
-                    if file_object and (
-                        user.role == 'admin'
-                        or file_object.user_id == user.id
-                        or await has_access_to_file(item.get('id'), 'read', user)
-                        or ('file', item.get('id')) in folder_items
-                    ):
-                        query_result = {
-                            'documents': [[file_object.data.get('content', '')]],
-                            'metadatas': [
-                                [
-                                    {
-                                        'file_id': item.get('id'),
-                                        'name': file_object.filename,
-                                        'source': file_object.filename,
-                                    }
-                                ]
-                            ],
-                        }
             else:
-                # Chunked-retrieval fallback — verify read access before
-                # exposing the file's vector collection (same posture as the
-                # full-context branch above).
-                file_id = item.get('id')
-                if file_id:
-                    if BYPASS_RETRIEVAL_ACCESS_CONTROL:
-                        if item.get('legacy'):
-                            collection_names.append(f'{file_id}')
-                        else:
-                            collection_names.append(f'file-{file_id}')
-                    else:
-                        file_object = await Files.get_file_by_id(file_id)
-                        if file_object and (
-                            user.role == 'admin'
-                            or file_object.user_id == user.id
-                            or await has_access_to_file(file_id, 'read', user)
-                            or ('file', file_id) in folder_items
-                        ):
-                            if item.get('legacy'):
-                                collection_names.append(f'{file_id}')
-                            else:
-                                collection_names.append(f'file-{file_id}')
+                collection_names.append(f'file-{file_id}')
 
         elif item.get('type') == 'collection':
-            # Manual Full Mode Toggle for Collection
-            knowledge_base = await Knowledges.get_knowledge_by_id(item.get('id'))
-
-            if knowledge_base and (
-                user.role == 'admin'
-                or knowledge_base.user_id == user.id
-                or await AccessGrants.has_access(
-                    user_id=user.id,
-                    resource_type='knowledge',
-                    resource_id=knowledge_base.id,
-                    permission='read',
-                )
-                or ('collection', item.get('id')) in folder_items
+            knowledge = await Knowledges.get_knowledge_by_id(item.get('id'))
+            if not knowledge or (knowledge.meta or {}).get('source') == 'external':
+                continue
+            if not (
+                ('collection', knowledge.id) in folder_items
+                or await Knowledges.check_access_by_user_id(knowledge.id, user.id, permission='read')
             ):
-                if (knowledge_base.meta or {}).get('source') == 'external':
-                    query_result = await retrieve_external_knowledge(
-                        request,
-                        knowledge_base,
-                        queries=queries,
-                        count=k,
-                        user=user,
-                    )
-                    extracted_collections.append(knowledge_base.id)
-
-                else:
-                    if item.get('context') == 'full' or bypass_embedding_and_retrieval:
-                        if knowledge_base and (
-                            user.role == 'admin'
-                            or knowledge_base.user_id == user.id
-                            or await AccessGrants.has_access(
-                                user_id=user.id,
-                                resource_type='knowledge',
-                                resource_id=knowledge_base.id,
-                                permission='read',
-                            )
-                            or ('collection', item.get('id')) in folder_items
-                        ):
-                            files = await Knowledges.get_files_by_id(knowledge_base.id)
-
-                            documents = []
-                            metadatas = []
-                            for file in files:
-                                documents.append(file.data.get('content', ''))
-                                metadatas.append(
-                                    {
-                                        'file_id': file.id,
-                                        'name': file.filename,
-                                        'source': file.filename,
-                                    }
-                                )
-
-                            query_result = {
-                                'documents': [documents],
-                                'metadatas': [metadatas],
-                            }
-                    else:
-                        if item.get('legacy'):
-                            if BYPASS_RETRIEVAL_ACCESS_CONTROL:
-                                collection_names = item.get('collection_names', [])
-                            else:
-                                # Legacy KB: item.collection_names is client-supplied.
-                                # Validate against the KB's actual files to prevent
-                                # cross-tenant collection name substitution.
-                                files = await Knowledges.get_files_by_id(knowledge_base.id)
-                                owned_names = {f'file-{f.id}' for f in files}
-                                owned_names.add(knowledge_base.id)
-                                valid_names = [n for n in (item.get('collection_names') or []) if n in owned_names]
-                                collection_names = valid_names if valid_names else [knowledge_base.id]
-                        else:
-                            collection_names.append(item['id'])
-
-        elif item.get('docs'):
-            # BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL
-            query_result = {
-                'documents': [[doc.get('content') for doc in item.get('docs')]],
-                'metadatas': [[doc.get('metadata') for doc in item.get('docs')]],
-            }
-        elif item.get('type') == 'web_search' and item.get('collection_name'):
-            # Trusted server-generated collection; authorized by
-            # filter_accessible_collections below (allowlists web-search-*).
-            collection_names.append(item['collection_name'])
-        elif item.get('collection_name'):
-            if BYPASS_RETRIEVAL_ACCESS_CONTROL:
-                collection_names.append(item['collection_name'])
+                continue
+            if item.get('context') == 'full' or bypass_embedding_and_retrieval:
+                files = await Knowledges.get_files_by_id(knowledge.id)
+                query_result = {
+                    'documents': [[(file.data or {}).get('content', '') for file in files]],
+                    'metadatas': [[
+                        {'file_id': file.id, 'name': file.filename, 'source': file.filename} for file in files
+                    ]],
+                }
             else:
-                log.debug(
-                    "get_sources_from_items: ignoring untrusted direct collection_name '%s' on item without type",
-                    item.get('collection_name'),
-                )
-        elif item.get('collection_names'):
-            if BYPASS_RETRIEVAL_ACCESS_CONTROL:
-                collection_names.extend(item['collection_names'])
-            else:
-                log.debug(
-                    'get_sources_from_items: ignoring untrusted direct collection_names on item without type',
-                )
+                # The canonical local index alone is authoritative. Ignore
+                # legacy caller-supplied collection lists, even for shared folders.
+                collection_names.append(knowledge.id)
 
         # If query_result is None
         # Fallback to collection names and vector search the collections
@@ -1634,7 +1354,7 @@ async def get_sources_from_items(
                 continue
 
             # Filter out collections the user cannot read
-            if user and (item.get('type'), item.get('id')) not in folder_items:
+            if (item.get('type'), item.get('id')) not in folder_items:
                 collection_names = await filter_accessible_collections(collection_names, user)
                 if not collection_names:
                     log.debug('access denied for all collections in item %s', item)

@@ -1,19 +1,14 @@
-"""
-Unit tests for OpenWebUI Warm-First Model Router Pipe.
-
-Run:
-  backend\\.venv\\Scripts\\python.exe -m pytest backend/test/test_warm_auto_router.py -v
-"""
-
-from __future__ import annotations
+"""Run with python -m unittest discover -s backend/test from the project root."""
 
 import sys
-import os
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
-# Allow import from project root without install
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+import httpx
 
-import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from open_webui.warm_auto_router import (
     Pipe,
     CATEGORY_CODING,
@@ -25,16 +20,11 @@ from open_webui.warm_auto_router import (
 )
 
 
-@pytest.fixture
-def pipe():
-    return Pipe()
-
-
 # ---------------------------------------------------------------------------
 # normalize_model_id
 # ---------------------------------------------------------------------------
 
-class TestNormalizeModelId:
+class TestNormalizeModelId(unittest.TestCase):
     def test_simple_tag(self):
         assert _normalize_model_id("deepseek-r1:8b") == ("deepseek-r1", "8b")
 
@@ -54,7 +44,7 @@ class TestNormalizeModelId:
 # _is_warm_match
 # ---------------------------------------------------------------------------
 
-class TestIsWarmMatch:
+class TestIsWarmMatch(unittest.TestCase):
     def test_exact_match(self):
         assert _is_warm_match("deepseek-r1:8b", ["deepseek-r1:8b"]) is True
 
@@ -79,7 +69,7 @@ class TestIsWarmMatch:
 # _extract_prompt_text
 # ---------------------------------------------------------------------------
 
-class TestExtractPromptText:
+class TestExtractPromptText(unittest.TestCase):
     def test_string_content(self):
         body = {"messages": [{"role": "user", "content": "Hello MRPL"}]}
         assert _extract_prompt_text(body["messages"]) == "Hello MRPL"
@@ -113,47 +103,61 @@ class TestExtractPromptText:
 # Intent Classification
 # ---------------------------------------------------------------------------
 
-class TestClassifyIntent:
-    def test_code_fence(self, pipe):
+class TestClassifyIntent(unittest.TestCase):
+    def test_code_fence(self):
+        pipe = Pipe()
         assert pipe.classify_intent("```python\nprint('hello')\n```") == CATEGORY_CODING
 
-    def test_language_name(self, pipe):
+    def test_language_name(self):
+        pipe = Pipe()
         assert pipe.classify_intent("Write a Rust program to parse YAML") == CATEGORY_CODING
 
-    def test_def_syntax(self, pipe):
+    def test_def_syntax(self):
+        pipe = Pipe()
         assert pipe.classify_intent("def calculate_reynolds(v, d):") == CATEGORY_CODING
 
-    def test_sql_syntax(self, pipe):
+    def test_sql_syntax(self):
+        pipe = Pipe()
         assert pipe.classify_intent("SELECT name FROM employees WHERE dept='ops'") == CATEGORY_CODING
 
-    def test_error_trace(self, pipe):
+    def test_error_trace(self):
+        pipe = Pipe()
         assert pipe.classify_intent("I'm getting a TypeError: NoneType not subscriptable") == CATEGORY_CODING
 
-    def test_git_command(self, pipe):
+    def test_git_command(self):
+        pipe = Pipe()
         assert pipe.classify_intent("How do I git merge with no fast forward?") == CATEGORY_CODING
 
-    def test_prove_theorem(self, pipe):
+    def test_prove_theorem(self):
+        pipe = Pipe()
         assert pipe.classify_intent("Prove that sqrt(2) is irrational") == CATEGORY_REASONING
 
-    def test_arithmetic(self, pipe):
+    def test_arithmetic(self):
+        pipe = Pipe()
         assert pipe.classify_intent("What is 125 * 45 / 3?") == CATEGORY_REASONING
 
-    def test_algebra(self, pipe):
+    def test_algebra(self):
+        pipe = Pipe()
         assert pipe.classify_intent("Solve for x: 3x + 15 = 45") == CATEGORY_REASONING
 
-    def test_integral(self, pipe):
+    def test_integral(self):
+        pipe = Pipe()
         assert pipe.classify_intent("Calculate the integral of e^x from 0 to infinity") == CATEGORY_REASONING
 
-    def test_general_approval_note(self, pipe):
+    def test_general_approval_note(self):
+        pipe = Pipe()
         assert pipe.classify_intent("Draft an approval note for safety valve replacement") == CATEGORY_GENERAL
 
-    def test_general_mrpl_summary(self, pipe):
+    def test_general_mrpl_summary(self):
+        pipe = Pipe()
         assert pipe.classify_intent("Tell me about MRPL refinery operations") == CATEGORY_GENERAL
 
-    def test_empty_prompt(self, pipe):
+    def test_empty_prompt(self):
+        pipe = Pipe()
         assert pipe.classify_intent("") == CATEGORY_GENERAL
 
-    def test_whitespace_only(self, pipe):
+    def test_whitespace_only(self):
+        pipe = Pipe()
         assert pipe.classify_intent("   ") == CATEGORY_GENERAL
 
 
@@ -161,15 +165,17 @@ class TestClassifyIntent:
 # Model Selection (synchronous helper, no async needed)
 # ---------------------------------------------------------------------------
 
-class TestSelectModelFromCandidates:
-    def test_reasoning_warm_hit(self, pipe):
+class TestSelectModelFromCandidates(unittest.TestCase):
+    def test_reasoning_warm_hit(self):
+        pipe = Pipe()
         model, is_warm = pipe.select_model_from_candidates(
             CATEGORY_REASONING, ["deepseek-r1:8b"]
         )
         assert model == "deepseek-r1:8b"
         assert is_warm is True
 
-    def test_coding_warm_secondary(self, pipe):
+    def test_coding_warm_secondary(self):
+        pipe = Pipe()
         # qwen3.5:9b is cold, but secondary candidate qwen3.5:4b is warm in VRAM.
         # Router skips cold 9b and selects warm 4b without thrashing GPU.
         model, is_warm = pipe.select_model_from_candidates(
@@ -178,21 +184,24 @@ class TestSelectModelFromCandidates:
         assert model == "qwen3.5:4b"
         assert is_warm is True
 
-    def test_general_cold_start(self, pipe):
+    def test_general_cold_start(self):
+        pipe = Pipe()
         model, is_warm = pipe.select_model_from_candidates(
             CATEGORY_GENERAL, []
         )
         assert model == "smollm2:1.7b"
         assert is_warm is False
 
-    def test_reasoning_cold_start(self, pipe):
+    def test_reasoning_cold_start(self):
+        pipe = Pipe()
         model, is_warm = pipe.select_model_from_candidates(
             CATEGORY_REASONING, []
         )
         assert model == "deepseek-r1:8b"
         assert is_warm is False
 
-    def test_warm_priority_order(self, pipe):
+    def test_warm_priority_order(self):
+        pipe = Pipe()
         # Both warm - first candidate wins
         model, is_warm = pipe.select_model_from_candidates(
             CATEGORY_CODING, ["qwen3.5:4b", "qwen3.5:9b"]
@@ -200,7 +209,8 @@ class TestSelectModelFromCandidates:
         assert model == "qwen3.5:9b"  # 9b is first in CODER_MODELS
         assert is_warm is True
 
-    def test_registry_prefix_warm(self, pipe):
+    def test_registry_prefix_warm(self):
+        pipe = Pipe()
         model, is_warm = pipe.select_model_from_candidates(
             CATEGORY_REASONING,
             ["registry.ollama.ai/library/deepseek-r1:8b"]
@@ -208,7 +218,8 @@ class TestSelectModelFromCandidates:
         assert model == "deepseek-r1:8b"
         assert is_warm is True
 
-    def test_empty_candidates_fallback(self, pipe):
+    def test_empty_candidates_fallback(self):
+        pipe = Pipe()
         # Override CODER_MODELS to empty
         pipe.valves.CODER_MODELS = ""
         model, is_warm = pipe.select_model_from_candidates(CATEGORY_CODING, [])
@@ -222,23 +233,19 @@ class TestSelectModelFromCandidates:
 # Async: get_warm_models graceful degradation
 # ---------------------------------------------------------------------------
 
-class TestGetWarmModels:
-    @pytest.mark.asyncio
-    async def test_returns_empty_on_connection_error(self, pipe):
-        # Point to unreachable URL
-        pipe.valves.OLLAMA_BASE_URL = "http://127.0.0.1:19999"
-        pipe.valves.PS_TIMEOUT_SECONDS = 0.5
-        warm = await pipe.get_warm_models()
-        assert warm == []
-        # Restore
-        pipe.valves = pipe.Valves()
+class TestGetWarmModels(unittest.IsolatedAsyncioTestCase):
+    async def test_returns_empty_on_connection_error(self):
+        pipe = Pipe()
+        # Exercise the failure path without opening a port or sending a request.
+        with patch.object(httpx.AsyncClient, 'get', new=AsyncMock(side_effect=httpx.ConnectError('offline'))):
+            self.assertEqual(await pipe.get_warm_models(), [])
 
 
 # ---------------------------------------------------------------------------
 # Message Sanitization Tests
 # ---------------------------------------------------------------------------
 
-class TestSanitizeMessages:
+class TestSanitizeMessages(unittest.TestCase):
     def test_strip_internal_metadata_and_function_calls(self):
         raw = [
             {"role": "user", "content": "hello", "id": "123", "models": ["Auto"]},

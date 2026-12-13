@@ -98,7 +98,7 @@ async def _verify_knowledge_file_access(
     db: AsyncSession,
 ) -> None:
     """Raise 403 if any knowledge item references a file the caller cannot read."""
-    if not knowledge_items or user.role == 'admin':
+    if not knowledge_items:
         return
     for item in knowledge_items:
         if not isinstance(item, dict) or item.get('type') != 'file':
@@ -250,7 +250,7 @@ async def get_model_tags(user=Depends(get_verified_user), db: AsyncSession = Dep
 async def create_new_model(
     request: Request,
     form_data: ModelForm,
-    user=Depends(get_verified_user),
+    user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
     """Create a new workspace model entry."""
@@ -371,7 +371,7 @@ class ModelsImportForm(BaseModel):
 @router.post('/import', response_model=bool)
 async def import_models(
     request: Request,
-    user=Depends(get_verified_user),
+    user=Depends(get_admin_user),
     form_data: ModelsImportForm = (...),
     db: AsyncSession = Depends(get_async_session),
 ):
@@ -728,7 +728,7 @@ async def get_model_profile_image(
 
 @router.post('/model/toggle', response_model=ModelResponse | None)
 async def toggle_model_by_id(
-    request: Request, id: str, user=Depends(get_verified_user), db: AsyncSession = Depends(get_async_session)
+    request: Request, id: str, user=Depends(get_admin_user), db: AsyncSession = Depends(get_async_session)
 ):
     model = await Models.get_model_by_id(id, db=db)
     if model:
@@ -781,7 +781,7 @@ async def toggle_model_by_id(
 async def update_model_by_id(
     request: Request,
     form_data: ModelForm,
-    user=Depends(get_verified_user),
+    user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
     """Update a workspace model's configuration."""
@@ -864,7 +864,7 @@ class ModelAccessGrantsForm(BaseModel):
 async def update_model_access_by_id(
     request: Request,
     form_data: ModelAccessGrantsForm,
-    user=Depends(get_verified_user),
+    user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
     model = await Models.get_model_by_id(form_data.id, db=db)
@@ -940,7 +940,7 @@ async def update_model_access_by_id(
 async def delete_model_by_id(
     request: Request,
     form_data: ModelIdForm,
-    user=Depends(get_verified_user),
+    user=Depends(get_admin_user),
     db: AsyncSession = Depends(get_async_session),
 ):
     model = await Models.get_model_by_id(form_data.id, db=db)

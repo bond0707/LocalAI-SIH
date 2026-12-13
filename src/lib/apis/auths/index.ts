@@ -1,3 +1,4 @@
+import { setBrowserLogin, browserSessionChanged } from '$lib/utils/browserSession';
 import { WEBUI_API_BASE_URL } from '$lib/constants';
 
 export const getAdminDetails = async (token: string) => {
@@ -380,6 +381,10 @@ export const userSignUp = async (
 };
 
 export const userSignOut = async () => {
+	if (browserSessionChanged()) return null;
+	// Tell every tab before the server revokes the socket. Otherwise an
+	// intentional logout races the reconnect handler and triggers a 401 loop.
+	setBrowserLogin(null);
 	let error = null;
 
 	const res = await fetch(`${WEBUI_API_BASE_URL}/auths/signout`, {
@@ -403,7 +408,6 @@ export const userSignOut = async () => {
 		throw error;
 	}
 
-	sessionStorage.clear();
 	return res;
 };
 

@@ -5,6 +5,7 @@
 	import { marked } from 'marked';
 	import { DOMParser } from 'prosemirror-model';
 	import { Selection, TextSelection } from 'prosemirror-state';
+	import ScanText from './MessageInput/ScanText.svelte';
 	import { v4 as uuidv4 } from 'uuid';
 	import dayjs from '$lib/dayjs';
 	import duration from 'dayjs/plugin/duration';
@@ -710,6 +711,7 @@
 	let chatInputElement;
 	let modelSelector;
 
+	let scanText: ScanText;
 	let filesInputElement;
 	let commandsElement;
 
@@ -1068,7 +1070,7 @@
 
 		if (
 			($config?.file?.max_count ?? null) !== null &&
-			files.length + inputFiles.length > $config?.file?.max_count
+			files.length + inputFiles.length > ($config?.file?.max_count ?? 5)
 		) {
 			toast.error(
 				$i18n.t(`You can only chat with a maximum of {{maxCount}} file(s) at a time.`, {
@@ -1104,7 +1106,7 @@
 
 			if (file['type'].startsWith('image/')) {
 				if (visionCapableModels.length === 0) {
-					toast.error($i18n.t('Selected model(s) do not support image inputs'));
+					scanText.scan(file);
 					return;
 				}
 
@@ -1615,6 +1617,20 @@
 	on:close={() => {
 		integrationsMenuCloseOnOutsideClick = true;
 	}}
+/>
+
+<ScanText
+    bind:this={scanText}
+    attach={(name, content) => {
+        if (files.length >= ($config?.file?.max_count ?? 5)) {
+            toast.error('Remove an attachment before adding this scan.');
+            return false;
+        }
+        const scan = { id: uuidv4(), name, content, type: 'text', context: 'full', status: 'uploaded', size: new Blob([content]).size };
+        files = [...files, scan];
+        onUpdate({ file: scan });
+        return true;
+    }}
 />
 
 <InputModal
@@ -2132,11 +2148,9 @@
 															codeInterpreterEnabled = false;
 														}
 													}}
-													on:paste={async (e) => {
-														e = e.detail.event;
-														console.log(e);
-
-														const clipboardData = e.clipboardData || window.clipboardData;
+													on:paste={async (paste) => {
+														const e: ClipboardEvent = paste.detail.event ?? paste;
+														const clipboardData = e.clipboardData;
 
 														if (clipboardData && clipboardData.items) {
 															for (const item of clipboardData.items) {
@@ -2191,6 +2205,7 @@
 										{onToolApprovalModeChange}
 										{screenCaptureHandler}
 										{inputFilesHandler}
+										scanTextHandler={() => scanText.open()}
 										uploadFilesHandler={() => {
 											filesInputElement.click();
 										}}
@@ -2229,7 +2244,6 @@
 												console.error('OneDrive Error:', error);
 											}
 										}}
-										{onUpload}
 										onClose={async () => {
 											await tick();
 
@@ -2571,7 +2585,7 @@
 										</div>
 									{:else}
 										{#if !history?.currentId || history.messages[history.currentId]?.done == true}
-											{#if $_user?.role === 'admin' || ($_user?.permissions?.chat?.stt ?? true)}
+											{#if !$config?.features?.offline && ($_user?.role === 'admin' || ($_user?.permissions?.chat?.stt ?? true))}
 												<!-- {$i18n.t('Record voice')} -->
 												<Tooltip content={$i18n.t('Dictate')}>
 													<button
@@ -2612,7 +2626,7 @@
 											{/if}
 										{/if}
 
-										{#if !embedded && prompt === '' && files.length === 0 && ($_user?.role === 'admin' || ($_user?.permissions?.chat?.call ?? true))}
+										{#if !$config?.features?.offline && !embedded && prompt === '' && files.length === 0 && ($_user?.role === 'admin' || ($_user?.permissions?.chat?.call ?? true))}
 											<div class=" flex items-center">
 												<!-- {$i18n.t('Call')} -->
 												<Tooltip content={$i18n.t('Voice mode')}>

@@ -330,8 +330,7 @@ async def _get_accessible_kb_ids(
 
     async def _has_access(kb):
         return (
-            user_role == 'admin'
-            or kb.user_id == user_id
+            kb.user_id == user_id
             or await AccessGrants.has_access(
                 user_id=user_id,
                 resource_type='knowledge',

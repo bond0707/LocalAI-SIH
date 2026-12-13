@@ -74,7 +74,6 @@
 								console.error(err);
 								return null;
 							});
-							localStorage.removeItem('token');
 							location.href = res?.redirect_url ?? '/auth';
 						}}>{$i18n.t('Sign Out')}</button
 					>

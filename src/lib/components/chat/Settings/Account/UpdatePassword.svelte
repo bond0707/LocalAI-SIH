@@ -27,7 +27,6 @@
 				// This session is no longer trusted once the password it was issued under changes
 				toast.success($i18n.t('Password updated. Please sign in again.'));
 
-				localStorage.removeItem('token');
 				user.set(null);
 
 				const signOutRes = await userSignOut().catch((error) => {
@@ -35,9 +34,7 @@
 					return null;
 				});
 
-				if (signOutRes?.redirect_url) {
-					location.href = signOutRes.redirect_url;
-				}
+				location.replace(signOutRes?.redirect_url ?? '/auth');
 			}
 
 			currentPassword = '';

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { setBrowserLogin } from '$lib/utils/browserSession';
 	import DOMPurify from 'dompurify';
 	import { marked } from 'marked';
 
@@ -11,14 +12,13 @@
 	import { getBackendConfig } from '$lib/apis';
 	import {
 		ldapUserSignIn,
-		getSessionUser,
 		userSignIn,
 		userSignUp,
 		updateUserTimezone
 	} from '$lib/apis/auths';
 
 	import { WEBUI_API_BASE_URL, WEBUI_BASE_URL } from '$lib/constants';
-	import { WEBUI_NAME, config, user, socket } from '$lib/stores';
+	import { WEBUI_NAME, config, user, socket, type SessionUser } from '$lib/stores';
 
 	import { generateInitialsImage, canvasPixelTest, getUserTimezone } from '$lib/utils';
 
@@ -44,14 +44,27 @@
 
 	let submitting = false;
 
-	const setSessionUser = async (sessionUser, redirectPath: string | null = null) => {
+	function localRedirect(path: string | null) {
+		try {
+			const target = new URL(path || '/', location.origin);
+			if (target.origin === location.origin && target.pathname.startsWith('/') && !target.pathname.startsWith('//'))
+				return target.pathname + target.search + target.hash;
+		} catch {
+			// Fall back to chat for malformed return paths.
+		}
+		return '/';
+	}
+
+	const setSessionUser = async (sessionUser: SessionUser | null, redirectPath: string | null = null) => {
 		if (sessionUser) {
-			console.log(sessionUser);
 			toast.success($i18n.t(`You're now logged in.`));
 			if (sessionUser.token) {
-				localStorage.token = sessionUser.token;
+				setBrowserLogin(sessionUser.token);
 			}
-			$socket.emit('user-join', { auth: { token: sessionUser.token } });
+			if ($socket && sessionUser.token && ['admin', 'user'].includes(sessionUser.role)) {
+				$socket.auth = { token: sessionUser.token };
+				$socket.connect();
+			}
 			await user.set(sessionUser);
 			await config.set(await getBackendConfig());
 
@@ -65,7 +78,7 @@
 				redirectPath = $page.url.searchParams.get('redirect') || '/';
 			}
 
-			goto(redirectPath);
+			goto(localRedirect(redirectPath));
 			localStorage.removeItem('redirectPath');
 		}
 	};
@@ -124,43 +137,12 @@
 		}
 	};
 
-	const oauthCallbackHandler = async () => {
-		// Get the value of the 'token' cookie
-		function getCookie(name) {
-			const match = document.cookie.match(
-				new RegExp('(?:^|; )' + name.replace(/([.$?*|{}()[\]\\/+^])/g, '\\$1') + '=([^;]*)')
-			);
-			return match ? decodeURIComponent(match[1]) : null;
-		}
-
-		const token = getCookie('token');
-		if (!token) {
-			return;
-		}
-
-		const sessionUser = await getSessionUser(token).catch((error) => {
-			toast.error(`${error}`);
-			return null;
-		});
-
-		if (!sessionUser) {
-			return;
-		}
-
-		localStorage.token = token;
-		await setSessionUser(sessionUser, localStorage.getItem('redirectPath') || null);
-	};
-
 	let onboarding = false;
 
 	onMount(async () => {
 		const redirectPath = $page.url.searchParams.get('redirect');
 		if ($user) {
-			goto(redirectPath || '/');
-		} else {
-			if (redirectPath) {
-				localStorage.setItem('redirectPath', redirectPath);
-			}
+			goto(localRedirect(redirectPath));
 		}
 
 		const error = $page.url.searchParams.get('error');
@@ -168,29 +150,7 @@
 			toast.error(error);
 		}
 
-		await oauthCallbackHandler();
 		form = $page.url.searchParams.get('form');
-
-		// Auto-redirect to SSO when OAUTH_AUTO_REDIRECT is enabled and the
-		// deployment is unambiguously SSO-only (single provider, no login form,
-		// no LDAP). Suppressed by ?form=, ?error=, onboarding, trusted-header
-		// auth, or an existing session/token.
-		if ($config?.oauth?.auto_redirect && !form && !error) {
-			const providers = Object.keys($config?.oauth?.providers ?? {});
-			if (
-				providers.length === 1 &&
-				$config?.features?.auth !== false &&
-				$config?.features?.enable_login_form === false &&
-				!$config?.features?.enable_ldap &&
-				!$config?.features?.auth_trusted_header &&
-				!$config?.onboarding &&
-				!localStorage.token &&
-				!document.cookie.split('; ').some((c) => c.startsWith('token='))
-			) {
-				window.location.href = `${WEBUI_BASE_URL}/oauth/${providers[0]}/login`;
-				return;
-			}
-		}
 
 		loaded = true;
 

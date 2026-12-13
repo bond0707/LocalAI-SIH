@@ -1402,15 +1402,12 @@ ${content}
 								});
 							}}
 							onFilePaste={() => {}}
-							on:paste={async (e) => {
-								e = e.detail.event || e;
-								const clipboardData = e.clipboardData || window.clipboardData;
-								console.log('Clipboard data:', clipboardData);
+							on:paste={async (paste) => {
+								const e: ClipboardEvent = paste.detail.event ?? paste;
+								const clipboardData = e.clipboardData;
 
 								if (clipboardData && clipboardData.items) {
-									console.log('Clipboard data items:', clipboardData.items);
 									for (const item of clipboardData.items) {
-										console.log('Clipboard item:', item);
 										if (item.type.indexOf('image') !== -1) {
 											const blob = item.getAsFile();
 											const fileItem = await inputFileHandler(blob);

@@ -1,16 +1,8 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-# ---------------------------------------------------------------------------
-# Tear down the compose project and remove all volumes (including data).
-# ---------------------------------------------------------------------------
-
-echo "WARNING: This will stop all containers and delete all volumes (including persistent data)."
-read -rp "Are you sure you want to continue? [y/N]: " answer
-
-if [[ "${answer,,}" =~ ^y(es)?$ ]]; then
-  docker compose down -v
-  echo "All containers and volumes have been removed."
-else
-  echo "Operation cancelled."
+#!/usr/bin/env sh
+set -eu
+cd "$(dirname "$0")"
+if [ "$#" -ne 0 ]; then
+    echo 'Use docker compose with an approved offline configuration. See docs/OFFLINE.md.' >&2
+    exit 2
 fi
+exec docker compose down

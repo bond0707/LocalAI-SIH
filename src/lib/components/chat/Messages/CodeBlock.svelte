@@ -1,11 +1,9 @@
 <script lang="ts">
 	import hljs from 'highlight.js';
-	import { toast } from 'svelte-sonner';
 	import { getContext, onMount, tick, onDestroy } from 'svelte';
 	import { config, pyodideWorker as pyodideWorkerStore } from '$lib/stores';
 
-	import { createPyodideWorker } from '$lib/pyodide/createPyodideWorker';
-	import { executeCode } from '$lib/apis/utils';
+	import { createPyodideWorker, pythonPackages } from '$lib/pyodide/createPyodideWorker';
 	import {
 		copyToClipboard,
 		initMermaid,
@@ -170,198 +168,35 @@
 		return null;
 	};
 
-	const executePython = async (code) => {
-		result = null;
-		stdout = null;
-		stderr = null;
-
+	const executePython = (source: string) => {
+		result = stdout = stderr = files = null;
 		executing = true;
+		const shared = $pyodideWorkerStore;
+		const worker = shared ?? createPyodideWorker();
+		if (!shared) localPyodideWorker = worker;
+		const jobId = crypto.randomUUID();
 
-		if ($config?.code?.engine === 'jupyter') {
-			const output = await executeCode(localStorage.token, code).catch((error) => {
-				toast.error(`${error}`);
-				return null;
-			});
+		const parseOutput = (text: string) => (text || '').split('\n').filter(line => {
+			const file = parseDataUri(line);
+			if (!file) return true;
+			files = [...(files ?? []), file];
+			return false;
+		}).join('\n').trimEnd();
 
-			if (output) {
-				if (output['stdout']) {
-					stdout = output['stdout'];
-					const stdoutLines = stdout.split('\n');
-
-					for (const [idx, line] of stdoutLines.entries()) {
-						const parsed = parseDataUri(line);
-						if (parsed) {
-							if (files) {
-								files.push(parsed);
-							} else {
-								files = [parsed];
-							}
-
-							if (stdout.includes(`${line}\n`)) {
-								stdout = stdout.replace(`${line}\n`, ``);
-							} else if (stdout.includes(`${line}`)) {
-								stdout = stdout.replace(`${line}`, ``);
-							}
-						}
-					}
-				}
-
-				if (output['result']) {
-					result = output['result'];
-					const resultLines = result.split('\n');
-
-					for (const [idx, line] of resultLines.entries()) {
-						const parsed = parseDataUri(line);
-						if (parsed) {
-							if (files) {
-								files.push(parsed);
-							} else {
-								files = [parsed];
-							}
-
-							if (result.includes(`${line}\n`)) {
-								result = result.replace(`${line}\n`, ``);
-							} else if (result.includes(`${line}`)) {
-								result = result.replace(`${line}`, ``);
-							}
-						}
-					}
-				}
-
-				output['stderr'] && (stderr = output['stderr']);
-			}
-
+		const handleMessage = (event: MessageEvent) => {
+			if (event.data?.id !== jobId) return;
+			worker.removeEventListener('message', handleMessage);
+			stdout = parseOutput(event.data.stdout);
+			stderr = event.data.stderr;
+			result = parseOutput(event.data.result);
 			executing = false;
-		} else {
-			executePythonAsWorker(code);
-		}
-	};
-
-	const executePythonAsWorker = async (code) => {
-		let packages = [
-			/\bimport\s+requests\b|\bfrom\s+requests\b/.test(code) ? 'requests' : null,
-			/\bimport\s+bs4\b|\bfrom\s+bs4\b/.test(code) ? 'beautifulsoup4' : null,
-			/\bimport\s+numpy\b|\bfrom\s+numpy\b/.test(code) ? 'numpy' : null,
-			/\bimport\s+pandas\b|\bfrom\s+pandas\b/.test(code) ? 'pandas' : null,
-			/\bimport\s+matplotlib\b|\bfrom\s+matplotlib\b/.test(code) ? 'matplotlib' : null,
-			/\bimport\s+seaborn\b|\bfrom\s+seaborn\b/.test(code) ? 'seaborn' : null,
-			/\bimport\s+sklearn\b|\bfrom\s+sklearn\b/.test(code) ? 'scikit-learn' : null,
-			/\bimport\s+scipy\b|\bfrom\s+scipy\b/.test(code) ? 'scipy' : null,
-			/\bimport\s+re\b|\bfrom\s+re\b/.test(code) ? 'regex' : null,
-			/\bimport\s+seaborn\b|\bfrom\s+seaborn\b/.test(code) ? 'seaborn' : null,
-			/\bimport\s+sympy\b|\bfrom\s+sympy\b/.test(code) ? 'sympy' : null,
-			/\bimport\s+tiktoken\b|\bfrom\s+tiktoken\b/.test(code) ? 'tiktoken' : null,
-			/\bimport\s+pytz\b|\bfrom\s+pytz\b/.test(code) ? 'pytz' : null,
-			// Document generation packages
-			/\bimport\s+docx\b|\bfrom\s+docx\b/.test(code) ? 'python-docx' : null,
-			/\bimport\s+pptx\b|\bfrom\s+pptx\b/.test(code) ? 'python-pptx' : null,
-			/\bimport\s+openpyxl\b|\bfrom\s+openpyxl\b/.test(code) ? 'openpyxl' : null,
-			/\bimport\s+fpdf\b|\bfrom\s+fpdf\b/.test(code) ? 'fpdf2' : null,
-			/\bimport\s+xlsxwriter\b|\bfrom\s+xlsxwriter\b/.test(code) ? 'xlsxwriter' : null
-		].filter(Boolean);
-
-		console.log(packages);
-
-		// Reuse the shared Pyodide worker when code interpreter is active,
-		// so files written here are immediately visible in PyodideFileNav.
-		// Otherwise fall back to a throwaway worker.
-		const sharedWorker = $pyodideWorkerStore;
-		const isShared = !!sharedWorker;
-		const worker = sharedWorker ?? createPyodideWorker();
-
-		if (!isShared) {
-			localPyodideWorker = worker;
-		}
-
-		worker.postMessage({
-			id: id,
-			code: code,
-			packages: packages
-		});
-
-		const timeoutId = setTimeout(() => {
-			if (executing) {
-				executing = false;
-				stderr = 'Execution Time Limit Exceeded';
-				if (!isShared) {
-					worker.terminate();
-					localPyodideWorker = null;
-				}
+			if (!shared) {
+				worker.terminate();
+				localPyodideWorker = null;
 			}
-		}, 60000);
-
-		const handler = (event) => {
-			// Ignore messages from other requests on the shared worker
-			if (event.data?.id !== id) return;
-
-			console.log('pyodideWorker.onmessage', event);
-			const { id: _id, ...data } = event.data;
-
-			console.log(_id, data);
-
-			if (data['stdout']) {
-				stdout = data['stdout'];
-				const stdoutLines = stdout.split('\n');
-
-				for (const [idx, line] of stdoutLines.entries()) {
-					const parsed = parseDataUri(line);
-					if (parsed) {
-						if (files) {
-							files.push(parsed);
-						} else {
-							files = [parsed];
-						}
-
-						if (stdout.includes(`${line}\n`)) {
-							stdout = stdout.replace(`${line}\n`, ``);
-						} else if (stdout.includes(`${line}`)) {
-							stdout = stdout.replace(`${line}`, ``);
-						}
-					}
-				}
-			}
-
-			if (data['result']) {
-				result = data['result'];
-				const resultLines = result.split('\n');
-
-				for (const [idx, line] of resultLines.entries()) {
-					const parsed = parseDataUri(line);
-					if (parsed) {
-						if (files) {
-							files.push(parsed);
-						} else {
-							files = [parsed];
-						}
-
-						if (result.startsWith(`${line}\n`)) {
-							result = result.replace(`${line}\n`, ``);
-						} else if (result.startsWith(`${line}`)) {
-							result = result.replace(`${line}`, ``);
-						}
-					}
-				}
-			}
-
-			data['stderr'] && (stderr = data['stderr']);
-			data['result'] && (result = data['result']);
-
-			clearTimeout(timeoutId);
-			worker.removeEventListener('message', handler);
-			executing = false;
-
-			// Signal PyodideFileNav to auto-refresh after execution
-			window.dispatchEvent(new Event('pyodide:files'));
 		};
-
-		worker.addEventListener('message', handler);
-
-		worker.onerror = (event) => {
-			console.log('pyodideWorker.onerror', event);
-			clearTimeout(timeoutId);
-			worker.removeEventListener('message', handler);
-			executing = false;
-		};
+		worker.addEventListener('message', handleMessage);
+		worker.postMessage({ id: jobId, code: source, packages: pythonPackages(source) });
 	};
 
 	let mermaid = null;
@@ -615,7 +450,7 @@
 											? `max-h-96`
 											: ''}  overflow-y-auto"
 									>
-										{stdout || stderr}
+										{[stdout, stderr].filter(Boolean).join('\n')}
 									</div>
 								</div>
 							{/if}
@@ -623,7 +458,7 @@
 								<div class=" ">
 									<div class=" text-gray-500 text-xs mb-1">{$i18n.t('RESULT')}</div>
 									{#if result}
-										<div class="text-sm">{`${JSON.stringify(result)}`}</div>
+										<div class="text-sm">{result}</div>
 									{/if}
 									{#if files}
 										<div class="flex flex-col gap-2">

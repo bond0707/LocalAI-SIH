@@ -16,8 +16,8 @@
 		if ($user?.role !== 'admin') {
 			await goto('/', { replaceState: true });
 		} else if (
-			!$config?.features?.enable_plugins &&
-			$page.url.pathname.includes('/admin/functions')
+			(!$config?.features?.enable_plugins && $page.url.pathname.includes('/admin/functions')) ||
+			($config?.features?.offline && $page.url.pathname.includes('/admin/evaluations'))
 		) {
 			await goto('/admin', { replaceState: true });
 		}
@@ -76,6 +76,7 @@
 							href="/admin">{$i18n.t('Users')}</a
 						>
 
+						{#if !$config?.features?.offline}
 						<a
 							draggable="false"
 							class="min-w-fit px-1 text-sm {$page.url.pathname.includes('/admin/evaluations')
@@ -84,6 +85,7 @@
 							href="/admin/evaluations">{$i18n.t('Evaluations')}</a
 						>
 
+						{/if}
 						{#if $config?.features?.enable_plugins}
 							<a
 								draggable="false"
@@ -102,7 +104,7 @@
 							href="/admin/settings"
 							on:click={(event) => {
 								event.preventDefault();
-								showSettings.set('admin:general');
+								showSettings.set($config?.features?.offline ? 'admin:models' : 'admin:general');
 							}}>{$i18n.t('Settings')}</a
 						>
 					</div>

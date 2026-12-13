@@ -1,351 +1,207 @@
-type MessageListener = (event: MessageEvent) => void;
-type ErrorListener = (event: Event) => void;
-type QueuedMessage = { message: unknown; transfer: Transferable[] };
+import runner from './runner.js?raw';
 
-const sandboxScript = String.raw`
-(function () {
-	let pyodide = null;
-	let pyodideReady = null;
-	let stdout = null;
-	let stderr = null;
+type Job = {
+	id: string;
+	code?: string;
+	packages?: string[];
+	files?: { name: string; data: ArrayBuffer }[];
+	type?: string;
+	path?: string;
+	dir?: string;
+};
 
-	function post(message, transfer) {
-		parent.postMessage(message, '*', transfer || []);
-	}
-
-	async function loadRuntime(packages) {
-		stdout = null;
-		stderr = null;
-		pyodide = await loadPyodide({
-			indexURL: self.__PYODIDE_INDEX_URL__ || '/pyodide/',
-			stdout: function (text) {
-				stdout = stdout ? stdout + text + '\n' : text + '\n';
-			},
-			stderr: function (text) {
-				stderr = stderr ? stderr + text + '\n' : text + '\n';
-			},
-			packages: ['micropip']
-		});
-		pyodide.FS.mkdirTree('/mnt/uploads');
-		pyodide.FS.mkdirTree('/mnt/output');
-		await pyodide.pyimport('micropip').install(packages || []);
-	}
-
-	async function ensureRuntime(packages) {
-		if (!pyodideReady) pyodideReady = loadRuntime(packages || []);
-		await pyodideReady;
-		if (packages && packages.length > 0) {
-			await pyodide.pyimport('micropip').install(packages);
-		}
-	}
-
-	function ensureDir(dir) {
-		try {
-			pyodide.FS.stat(dir);
-		} catch {
-			pyodide.FS.mkdirTree(dir);
-		}
-	}
-
-	function upload(files, dir) {
-		dir = dir || '/mnt/uploads';
-		ensureDir(dir);
-		for (const file of files || []) {
-			pyodide.FS.writeFile(dir + '/' + file.name, new Uint8Array(file.data));
-		}
-	}
-
-	function list(path) {
-		const entries = [];
-		try {
-			const names = pyodide.FS.readdir(path).filter(function (name) {
-				return name !== '.' && name !== '..';
-			});
-			for (const name of names) {
-				try {
-					const stat = pyodide.FS.stat(path + '/' + name);
-					const isDir = pyodide.FS.isDir(stat.mode);
-					entries.push({ name: name, type: isDir ? 'directory' : 'file', size: isDir ? 0 : stat.size });
-				} catch {}
-			}
-		} catch {}
-		return entries;
-	}
-
-	function remove(path) {
-		try {
-			const stat = pyodide.FS.stat(path);
-			if (!pyodide.FS.isDir(stat.mode)) {
-				pyodide.FS.unlink(path);
-				return;
-			}
-			const names = pyodide.FS.readdir(path).filter(function (name) {
-				return name !== '.' && name !== '..';
-			});
-			for (const name of names) remove(path + '/' + name);
-			pyodide.FS.rmdir(path);
-		} catch {}
-	}
-
-	function clean(value) {
-		try {
-			if (value == null) return null;
-			if (['string', 'number', 'boolean'].includes(typeof value)) return value;
-			if (typeof value === 'bigint') return value.toString();
-			if (Array.isArray(value)) return value.map(clean);
-			if (typeof value.toJs === 'function') return clean(value.toJs());
-			if (typeof value === 'object') {
-				const out = {};
-				for (const key in value) {
-					if (Object.prototype.hasOwnProperty.call(value, key)) out[key] = clean(value[key]);
-				}
-				return out;
-			}
-			return JSON.stringify(value);
-		} catch (error) {
-			return '[processResult error]: ' + (error && error.message ? error.message : String(error));
-		}
-	}
-
-	var MIME_TYPES = {
-		'pdf': 'application/pdf',
-		'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-		'doc': 'application/msword',
-		'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-		'ppt': 'application/vnd.ms-powerpoint',
-		'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-		'xls': 'application/vnd.ms-excel',
-		'csv': 'text/csv',
-		'txt': 'text/plain',
-		'json': 'application/json',
-		'html': 'text/html',
-		'xml': 'application/xml',
-		'zip': 'application/zip',
-		'png': 'image/png',
-		'jpg': 'image/jpeg',
-		'jpeg': 'image/jpeg',
-		'gif': 'image/gif',
-		'svg': 'image/svg+xml'
-	};
-
-	function getMimeType(filename) {
-		var ext = filename.split('.').pop().toLowerCase();
-		return MIME_TYPES[ext] || 'application/octet-stream';
-	}
-
-	function emitOutputFiles() {
-		try {
-			var names = pyodide.FS.readdir('/mnt/output').filter(function (n) {
-				return n !== '.' && n !== '..';
-			});
-			for (var i = 0; i < names.length; i++) {
-				var name = names[i];
-				var filePath = '/mnt/output/' + name;
-				try {
-					var stat = pyodide.FS.stat(filePath);
-					if (pyodide.FS.isDir(stat.mode)) continue;
-					var data = pyodide.FS.readFile(filePath);
-					var bytes = new Uint8Array(data);
-					var binary = '';
-					for (var j = 0; j < bytes.length; j++) {
-						binary += String.fromCharCode(bytes[j]);
-					}
-					var b64 = btoa(binary);
-					var mime = getMimeType(name);
-					var line = 'data:' + mime + ';name=' + name + ';base64,' + b64;
-					stdout = stdout ? stdout + line + '\n' : line + '\n';
-					// Clean up emitted file
-					pyodide.FS.unlink(filePath);
-				} catch (e) {
-					// skip unreadable files
-				}
-			}
-		} catch (e) {
-			// /mnt/output doesn't exist yet, that's fine
-		}
-	}
-
-	async function patchMatplotlib() {
-		await pyodide.runPythonAsync([
-			'import base64',
-			'import os',
-			'from io import BytesIO',
-			'os.environ["MPLBACKEND"] = "AGG"',
-			'import matplotlib.pyplot',
-			'_old_show = matplotlib.pyplot.show',
-			'assert _old_show, "matplotlib.pyplot.show"',
-			'def show(*, block=None):',
-			// String.raw keeps \t as-is; the sandbox's JS parser turns it into a real tab
-			'\tbuf = BytesIO()',
-			'\tmatplotlib.pyplot.savefig(buf, format="png")',
-			'\tbuf.seek(0)',
-			'\timg_str = base64.b64encode(buf.read()).decode("utf-8")',
-			'\tmatplotlib.pyplot.clf()',
-			'\tbuf.close()',
-			'\tprint(f"data:image/png;base64,{img_str}")',
-			'matplotlib.pyplot.show = show'
-		].join('\n'));
-	}
-
-	async function execute(id, code, files) {
-		stdout = null;
-		stderr = null;
-		let result = null;
-		if (files && files.length > 0) upload(files);
-		// Ensure /mnt/output exists for file generation
-		ensureDir('/mnt/output');
-		try {
-			if (code.includes('matplotlib')) await patchMatplotlib();
-			result = clean(await pyodide.runPythonAsync(code));
-		} catch (error) {
-			stderr = error && error.message ? error.message : String(error);
-		}
-		// Emit any files written to /mnt/output/ as data URIs
-		emitOutputFiles();
-		post({ id: id, result: result, stdout: stdout, stderr: stderr });
-	}
-
-	window.addEventListener('message', async function (event) {
-		if (event.source !== parent) return;
-		const data = event.data || {};
-		const id = data.id;
-		try {
-			if (!data.type || data.type === 'execute') {
-				await ensureRuntime(data.packages || []);
-				await execute(id, data.code, data.files);
-				return;
-			}
-			await ensureRuntime();
-			switch (data.type) {
-				case 'fs:upload':
-					upload(data.files, data.dir);
-					post({ id: id, type: data.type, success: true });
-					break;
-				case 'fs:list':
-					post({ id: id, type: data.type, entries: list(data.path) });
-					break;
-				case 'fs:read':
-					try {
-						const buffer = pyodide.FS.readFile(data.path).buffer;
-						post({ id: id, type: data.type, data: buffer }, [buffer]);
-					} catch (error) {
-						post({ id: id, type: data.type, error: error && error.message ? error.message : String(error) });
-					}
-					break;
-				case 'fs:delete':
-					remove(data.path);
-					post({ id: id, type: data.type, success: true });
-					break;
-				case 'fs:mkdir':
-					pyodide.FS.mkdirTree(data.path);
-					post({ id: id, type: data.type, success: true });
-					break;
-				case 'fs:sync':
-					post({ id: id, type: data.type, success: true });
-					break;
-			}
-		} catch (error) {
-			post({ id: id, stderr: error && error.message ? error.message : String(error) });
-		}
+type Wheel = { file_name: string; depends: string[] };
+const MAX_OUTPUT = 2 * 1024 * 1024;
+const MAX_INPUT = 20 * 1024 * 1024;
+const asset = async (name: string, signal: AbortSignal) => {
+	if (!/^[\w.+-]+$/.test(name)) throw new Error('Invalid local runtime asset');
+	const response = await fetch('/pyodide/' + name, {
+		signal,
+		credentials: 'omit',
+		mode: 'same-origin',
+		redirect: 'error'
 	});
-})();
-`;
+	if (!response.ok) throw new Error('Missing Python runtime asset: ' + name);
+	return response;
+};
 
-// indexURL must be absolute because about:srcdoc can't be a base URL
-const pyodideIndexURL = `${globalThis.location?.origin ?? ''}/pyodide/`;
+async function prepare(packages: string[], signal: AbortSignal) {
+	const lock: { packages: Record<string, Wheel> } = await (
+		await asset('offline.json', signal)
+	).json();
+	const needed = new Set(['python_stdlib.zip', 'pyodide.asm.mjs', 'pyodide.asm.wasm']);
+	const add = (name: string) => {
+		const wheel = lock.packages[name];
+		if (!wheel?.file_name) throw new Error('Python package is not staged locally: ' + name);
+		if (needed.has(wheel.file_name)) return;
+		needed.add(wheel.file_name);
+		wheel.depends.forEach(add);
+	};
+	packages.forEach(add);
+	const entries = await Promise.all(
+		[...needed].map(
+			async (name) => [name, await (await asset(name, signal)).arrayBuffer()] as const
+		)
+	);
+	const loader = await (await asset('pyodide.js', signal)).text();
+	return { source: loader + '\n' + runner, assets: Object.fromEntries(entries), lock };
+}
 
-const sandboxHtml = `<!doctype html><html><head><meta charset="utf-8"><script>window.__PYODIDE_INDEX_URL__=${JSON.stringify(pyodideIndexURL)}</script></head><body><script src="${pyodideIndexURL}pyodide.js"></script><script>${sandboxScript}</script></body></html>`;
+// Only the virtual input directory is shared within a conversation. Python,
+// its Javascript bridge, and writable runtime state die after each execution.
+export class PyodideSandboxHost extends EventTarget {
+	onmessage: ((event: MessageEvent) => void) | null = null;
+	onerror: ((event: Event) => void) | null = null;
+	private inputs = new Map<string, ArrayBuffer | null>([
+		['/mnt', null],
+		['/mnt/uploads', null]
+	]);
+	private active: (() => void) | null = null;
+	private closed = false;
 
-export class PyodideSandboxHost {
-	onmessage: MessageListener | null = null;
-	onerror: ErrorListener | null = null;
-
-	private iframe: HTMLIFrameElement;
-	private ready = false;
-	private queue: QueuedMessage[] = [];
-	private messageListeners = new Set<MessageListener>();
-	private errorListeners = new Set<ErrorListener>();
-	private onWindowMessage: (event: MessageEvent) => void;
-	private onIframeLoad: () => void;
-	private onIframeError: (event: Event) => void;
-
-	constructor() {
-		this.iframe = document.createElement('iframe');
-		this.iframe.setAttribute('sandbox', 'allow-scripts');
-		this.iframe.setAttribute('aria-hidden', 'true');
-		this.iframe.setAttribute('title', 'pyodide-sandbox');
-		this.iframe.style.display = 'none';
-		this.iframe.srcdoc = sandboxHtml;
-
-		this.onWindowMessage = (event: MessageEvent) => {
-			if (event.source !== this.iframe.contentWindow) {
-				return;
-			}
-
-			const messageEvent = { data: event.data } as MessageEvent;
-			this.onmessage?.(messageEvent);
-			for (const listener of this.messageListeners) {
-				listener(messageEvent);
-			}
-		};
-
-		this.onIframeLoad = () => {
-			this.ready = true;
-			for (const item of this.queue) {
-				this.post(item.message, item.transfer);
-			}
-			this.queue = [];
-		};
-
-		this.onIframeError = (event: Event) => {
-			this.onerror?.(event);
-			for (const listener of this.errorListeners) {
-				listener(event);
-			}
-		};
-
-		window.addEventListener('message', this.onWindowMessage);
-		this.iframe.addEventListener('load', this.onIframeLoad, { once: true });
-		this.iframe.addEventListener('error', this.onIframeError);
-		document.body.appendChild(this.iframe);
+	private reply(data: object) {
+		const event = new MessageEvent('message', { data });
+		this.onmessage?.(event);
+		this.dispatchEvent(event);
 	}
 
-	postMessage(message: unknown, transfer: Transferable[] = []) {
-		if (this.ready) {
-			this.post(message, transfer);
-		} else {
-			this.queue.push({ message, transfer });
+	private files(job: Job) {
+		const path = job.path || job.dir || '/mnt/uploads';
+		const parts = path.split('/');
+		if (parts.includes('..') || parts.includes('.')) throw new Error('Invalid file path');
+		const prefix = path === '/' ? '/' : path + '/';
+		switch (job.type) {
+			case 'fs:read': {
+				const data = this.inputs.get(path);
+				return data ? { data: data.slice(0) } : { error: 'File not found' };
+			}
+			case 'fs:list': {
+				const entries = [];
+				for (const [key, data] of this.inputs) {
+					if (!key.startsWith(prefix)) continue;
+					const name = key.slice(prefix.length);
+					if (name && !name.includes('/'))
+						entries.push({ name, type: data ? 'file' : 'directory', size: data?.byteLength ?? 0 });
+				}
+				return { entries };
+			}
+			case 'fs:upload':
+			case 'fs:mkdir':
+				if (!prefix.startsWith('/mnt/uploads/'))
+					throw new Error('Use /mnt/uploads for local files.');
+				if (job.type === 'fs:mkdir') this.inputs.set(path, null);
+				else {
+					const next = new Map(this.inputs);
+					for (const file of job.files ?? []) {
+						if (!safeName(file.name)) throw new Error('Invalid file name');
+						next.set(prefix + file.name, file.data);
+					}
+					if (next.size > 100 || totalBytes(next) > MAX_INPUT)
+						throw new Error('Sandbox input limit reached.');
+					this.inputs = next;
+				}
+				break;
+			case 'fs:delete':
+				if (!path.startsWith('/mnt/uploads/')) break;
+				for (const key of this.inputs.keys())
+					if (key === path || key.startsWith(prefix)) this.inputs.delete(key);
+				break;
 		}
+		return { success: true };
 	}
 
-	addEventListener(type: 'message' | 'error', listener: MessageListener | ErrorListener) {
-		if (type === 'message') {
-			this.messageListeners.add(listener as MessageListener);
-		} else if (type === 'error') {
-			this.errorListeners.add(listener as ErrorListener);
-		}
+	postMessage(job: Job) {
+		// Match Worker semantics. Some callers register listeners after posting.
+		queueMicrotask(() => {
+			if (this.closed) return;
+			if (job.type?.startsWith('fs:')) {
+				try {
+					this.reply({ id: job.id, type: job.type, ...this.files(job) });
+				} catch (err) {
+					this.reply({ id: job.id, type: job.type, error: String(err) });
+				}
+			} else if (this.active) {
+				this.reply({ id: job.id, stderr: 'A local calculation is already running.' });
+			} else {
+				void this.execute(job);
+			}
+		});
 	}
 
-	removeEventListener(type: 'message' | 'error', listener: MessageListener | ErrorListener) {
-		if (type === 'message') {
-			this.messageListeners.delete(listener as MessageListener);
-		} else if (type === 'error') {
-			this.errorListeners.delete(listener as ErrorListener);
+	private async execute(job: Job) {
+		const iframe = document.createElement('iframe');
+		iframe.setAttribute('sandbox', 'allow-scripts');
+		iframe.title = 'Local Python sandbox';
+		iframe.hidden = true;
+		const channel = new MessageChannel();
+		const controller = new AbortController();
+		const stop = () => {
+			clearTimeout(timeout);
+			controller.abort();
+			channel.port1.close();
+			iframe.remove();
+			this.active = null;
+		};
+		const fail = (stderr: string) => {
+			if (controller.signal.aborted) return;
+			stop();
+			this.reply({ id: job.id, stderr });
+		};
+		const timeout = setTimeout(() => fail('Python stopped after 30 seconds.'), 30000);
+		this.active = stop;
+		try {
+			const inputs = new Map(this.inputs);
+			for (const file of job.files ?? []) {
+				if (!safeName(file.name)) throw new Error('Invalid file name');
+				inputs.set('/mnt/uploads/' + file.name, file.data);
+			}
+			if (totalBytes(inputs) > MAX_INPUT) throw new Error('Sandbox inputs exceed 20 MB.');
+			const files = Array.from(inputs, ([path, data]) => ({ path, data }));
+			const packages = [...new Set(job.packages ?? [])];
+			const { source, assets, lock } = await prepare(packages, controller.signal);
+			if (controller.signal.aborted) return;
+
+			channel.port1.onmessage = ({ data }) => {
+				if (controller.signal.aborted) return;
+				stop();
+				const output = (value: unknown) =>
+					typeof value === 'string' ? value.slice(0, MAX_OUTPUT) : '';
+				this.reply({
+					id: job.id,
+					stdout: output(data?.stdout),
+					stderr: output(data?.stderr),
+					result: output(data?.result)
+				});
+			};
+			iframe.onload = () => {
+				iframe.onload = null;
+				iframe.contentWindow?.postMessage(
+					{
+						source,
+						job: { code: job.code, files, packages, assets, lock }
+					},
+					'*',
+					[channel.port2, ...Object.values(assets)]
+				);
+			};
+			iframe.onerror = () => fail('Cannot open the local sandbox.');
+			iframe.src = '/sandbox.html';
+			document.body.appendChild(iframe);
+		} catch (err) {
+			fail(err instanceof Error ? err.message : String(err));
 		}
 	}
 
 	terminate() {
-		window.removeEventListener('message', this.onWindowMessage);
-		this.iframe.removeEventListener('load', this.onIframeLoad);
-		this.iframe.removeEventListener('error', this.onIframeError);
-		this.messageListeners.clear();
-		this.errorListeners.clear();
+		this.closed = true;
+		this.active?.();
+		this.inputs.clear();
 		this.onmessage = null;
 		this.onerror = null;
-		this.iframe.remove();
-	}
-
-	private post(message: unknown, transfer: Transferable[]) {
-		this.iframe.contentWindow?.postMessage(message, '*', transfer);
 	}
 }
+
+const safeName = (name: string) =>
+	Boolean(name) && !/[/\\\0]/.test(name) && name !== '.' && name !== '..';
+const totalBytes = (files: Map<string, ArrayBuffer | null>) =>
+	[...files.values()].reduce((sum, data) => sum + (data?.byteLength ?? 0), 0);

@@ -1,4 +1,10 @@
+# Compatibility override for an existing model directory. No writable model mount.
 services:
   ollama:
     volumes:
-      - ${OLLAMA_DATA_DIR-./ollama-data}:/root/.ollama
+      - type: bind
+        source: ${OLLAMA_DATA_DIR:-./ollama-data}/models
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false

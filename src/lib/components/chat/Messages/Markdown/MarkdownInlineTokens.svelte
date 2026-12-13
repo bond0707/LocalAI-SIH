@@ -6,8 +6,9 @@
 	import { getContext } from 'svelte';
 	import { goto } from '$app/navigation';
 
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
+	import { localLink } from '$lib/utils/localLink';
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { copyToClipboard, unescapeHtml } from '$lib/utils';
 
@@ -71,16 +72,18 @@
 	{#if token.type === 'escape'}
 		{unescapeHtml(token.text)}
 	{:else if token.type === 'html'}
-		<HtmlToken {id} {token} {onSourceClick} />
+		<HtmlToken {token} />
 	{:else if token.type === 'link'}
 		{@const noteId = getNoteIdFromHref(token.href)}
-		{#if noteId}
+		{#if !localLink(token.href, location.origin)}
+			<span title="External link disabled in offline mode">{token.text}</span>
+		{:else if noteId}
 			<NoteLinkToken {noteId} href={token.href} />
 		{:else if token.tokens}
 			<a
 				href={token.href}
 				target="_blank"
-				rel="nofollow"
+				rel="nofollow noopener noreferrer"
 				title={token.title}
 				on:click={(e) => handleLinkClick(e, token.href)}
 			>
@@ -90,13 +93,13 @@
 			<a
 				href={token.href}
 				target="_blank"
-				rel="nofollow"
+				rel="nofollow noopener noreferrer"
 				title={token.title}
 				on:click={(e) => handleLinkClick(e, token.href)}>{token.text}</a
 			>
 		{/if}
 	{:else if token.type === 'image'}
-		<Image src={token.href} alt={token.text} allowExternal={true} />
+		<Image src={token.href} alt={token.text} />
 	{:else if token.type === 'strong'}
 		<strong><svelte:self id={`${id}-strong`} tokens={token.tokens} {onSourceClick} /></strong>
 	{:else if token.type === 'em'}
@@ -114,18 +117,11 @@
 			<KatexRenderer content={token.text} displayMode={token?.displayMode ?? false} />
 		{/if}
 	{:else if token.type === 'iframe'}
-		<iframe
-			src="{WEBUI_BASE_URL}/api/v1/files/{token.fileId}/content"
-			title={token.fileId}
-			width="100%"
-			frameborder="0"
-			on:load={(e) => {
-				try {
-					e.currentTarget.style.height =
-						e.currentTarget.contentWindow.document.body.scrollHeight + 20 + 'px';
-				} catch {}
-			}}
-		></iframe>
+		{#if /^[a-zA-Z0-9_-]+$/.test(token.fileId)}
+			<a href="{WEBUI_BASE_URL}/api/v1/files/{token.fileId}/content" download>
+				{$i18n.t('Download')}
+			</a>
+		{/if}
 	{:else if token.type === 'mention'}
 		<MentionToken {token} />
 	{:else if token.type === 'footnote'}

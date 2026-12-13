@@ -28,7 +28,6 @@ from open_webui.env import (
     PASSWORD_HASH_ALGORITHM,
     PASSWORD_VALIDATION_HINT,
     PASSWORD_VALIDATION_REGEX_PATTERN,
-    REDIS_KEY_PREFIX,
     STATIC_DIR,
     TRUSTED_SIGNATURE_KEY,
     WEBUI_AUTH_TRUSTED_EMAIL_HEADER,
@@ -40,7 +39,7 @@ from open_webui.models.config import Config
 from open_webui.models.users import Users
 from open_webui.utils.access_control import has_permission
 from open_webui.utils.json_codec import JSONCodec
-from open_webui.utils.misc import parse_duration
+from open_webui.local_sessions import logins
 from pytz import UTC
 
 log = logging.getLogger(__name__)
@@ -223,106 +222,44 @@ async def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
-# Let the one who signed this token be remembered at every gate,
-# and may the claims therein honor the creator long after
-# the session has closed.
 def create_token(data: dict, expires_delta: Union[timedelta, None] = None) -> str:
-    payload = data.copy()
-
-    if expires_delta:
-        expire = datetime.now(UTC) + expires_delta
-        payload.update({'exp': expire})
-
+    now = datetime.now(UTC)
+    lifetime = min(expires_delta or timedelta(hours=12), timedelta(hours=12))
+    expires = int((now + lifetime).timestamp())
     jti = str(uuid.uuid4())
-    payload.update({'jti': jti, 'iat': datetime.now(UTC)})
-
-    encoded_jwt = jwt.encode(payload, SESSION_SECRET, algorithm=ALGORITHM)
-    return encoded_jwt
+    payload = {**data, 'iat': now, 'exp': expires, 'jti': jti}
+    token = jwt.encode(payload, SESSION_SECRET, algorithm=ALGORITHM)
+    logins.register(data['id'], jti, expires)
+    return token
 
 
 def decode_token(token: str) -> dict | None:
     try:
-        decoded = jwt.decode(token, SESSION_SECRET, algorithms=[ALGORITHM])
-        return decoded
-    except Exception:
+        return jwt.decode(
+            token, SESSION_SECRET, algorithms=[ALGORITHM], options={'require': ['id', 'iat', 'exp', 'jti']}
+        )
+    except (jwt.InvalidTokenError, TypeError, ValueError):
         return None
 
 
 async def is_valid_token(decoded, redis=None) -> bool:
-    """
-    Check whether a JWT has been revoked. Two mechanisms:
-    1. Per-token (jti) — used by user-initiated sign-out (known jti).
-    2. Per-user (revoked_at) — used by password changes and OIDC back-channel
-       logout when individual jti values are unknown; rejects tokens with iat <= revoked_at.
-    """
-    if redis:
-        # Per-token revocation
-        jti = decoded.get('jti')
-        if jti:
-            revoked = await redis.get(f'{REDIS_KEY_PREFIX}:auth:token:{jti}:revoked')
-            if revoked:
-                return False
-
-        # Per-user revocation (password change, OIDC back-channel logout)
-        user_id = decoded.get('id')
-        if user_id:
-            revoked_at = await redis.get(f'{REDIS_KEY_PREFIX}:auth:user:{user_id}:revoked_at')
-            if revoked_at:
-                try:
-                    revoked_at_ts = int(revoked_at)
-                    token_iat = decoded.get('iat')
-                    # No iat means legacy token — reject since we can't verify issue time
-                    if token_iat is None or token_iat <= revoked_at_ts:
-                        return False
-                except (ValueError, TypeError):
-                    pass
-
-    return True
+    return logins.active(decoded)
 
 
 async def invalidate_token(request, token):
-    decoded = decode_token(token)
+    from open_webui.socket.main import disconnect_user_sessions
 
-    # If token is invalid/expired, nothing to revoke
-    if not decoded:
-        return
-
-    # Require Redis to store revoked tokens
-    if request.app.state.redis:
-        jti = decoded.get('jti')
-        exp = decoded.get('exp')
-
-        if jti and exp:
-            ttl = exp - int(datetime.now(UTC).timestamp())  # Calculate time-to-live for the token
-
-            if ttl > 0:
-                # Store the revoked token in Redis with an expiration time
-                await request.app.state.redis.set(
-                    f'{REDIS_KEY_PREFIX}:auth:token:{jti}:revoked',
-                    '1',
-                    ex=ttl,
-                )
+    claims = decode_token(token)
+    if logins.active(claims):
+        logins.revoke(claims['id'], claims['jti'])
+        await disconnect_user_sessions(claims['id'], jti=claims['jti'])
 
 
 async def revoke_user_tokens(request, user_id: str):
-    """Reject every token already issued to a user. Requires Redis."""
-    redis = request.app.state.redis
+    from open_webui.socket.main import disconnect_user_sessions
 
-    if not redis:
-        log.warning(
-            'Cannot revoke tokens for user %s: Redis is not configured, existing sessions stay valid until expiry.',
-            user_id,
-        )
-        return
-
-    # The marker has to outlive every token it revokes, so it never expires when tokens do not
-    expires_delta = parse_duration(await Config.get('auth.jwt_expiry'))
-
-    await redis.set(
-        f'{REDIS_KEY_PREFIX}:auth:user:{user_id}:revoked_at',
-        str(int(datetime.now(UTC).timestamp())),
-        ex=int(expires_delta.total_seconds()) if expires_delta else None,
-    )
+    logins.revoke(user_id)
+    await disconnect_user_sessions(user_id)
 
 
 def extract_token_from_auth_header(auth_header: str):

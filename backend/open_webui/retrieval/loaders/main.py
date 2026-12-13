@@ -13,7 +13,6 @@ from langchain_community.document_loaders import (
     BSHTMLLoader,
     CSVLoader,
     Docx2txtLoader,
-    PyPDFLoader,
     TextLoader,
 )
 from langchain_core.documents import Document
@@ -25,6 +24,7 @@ from open_webui.env import (
 )
 from open_webui.retrieval.loaders.datalab_marker import DatalabMarkerLoader
 from open_webui.retrieval.loaders.external_document import ExternalDocumentLoader
+from open_webui.retrieval.loaders.local_ocr import IMAGE_EXTENSIONS, LocalScanLoader
 from open_webui.retrieval.loaders.mineru import MinerULoader
 from open_webui.retrieval.loaders.mistral import MistralLoader
 from open_webui.retrieval.loaders.paddleocr_vl import PADDLEOCR_VL_SUPPORTED_EXTENSIONS, PaddleOCRVLLoader
@@ -573,6 +573,11 @@ class Loader:
                     if uncompressed_size > max_bytes:
                         raise ValueError('Document archive is too large after decompression')
 
+        # The local profile never dispatches file bytes to a parsing service.
+        from open_webui.env import OFFLINE_MODE
+        if OFFLINE_MODE:
+            return self._get_default_loader(filename, file_content_type, file_path)
+
         if (
             self.engine == 'external'
             and self.kwargs.get('EXTERNAL_DOCUMENT_LOADER_URL')
@@ -739,12 +744,10 @@ class Loader:
     def _get_default_loader(self, filename: str, file_content_type: str, file_path: str):
         file_ext = filename.split('.')[-1].lower()
 
-        if file_ext == 'pdf':
-            return PyPDFLoader(
-                file_path,
-                extract_images=self.kwargs.get('PDF_EXTRACT_IMAGES'),
-                mode=self.kwargs.get('PDF_LOADER_MODE', 'page'),
-            )
+        if file_ext == 'pdf' or file_content_type == 'application/pdf':
+            return LocalScanLoader(file_path, pdf=True)
+        elif file_ext in IMAGE_EXTENSIONS or (file_content_type or '').startswith('image/'):
+            return LocalScanLoader(file_path, pdf=False)
         elif file_ext == 'csv':
             return CSVLoaderWithSummary(
                 file_path,
@@ -808,6 +811,8 @@ class Loader:
             'application/vnd.ms-excel',
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ] or file_ext in ['xls', 'xlsx']:
+            if file_ext in ('xlsx', 'xls'):
+                return ExcelLoader(file_path)
             try:
                 from langchain_community.document_loaders import UnstructuredExcelLoader
 

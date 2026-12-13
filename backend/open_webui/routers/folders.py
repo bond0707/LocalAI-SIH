@@ -108,7 +108,7 @@ async def get_folders(
         return current_id == folder_id
 
     user_group_ids = None
-    if user.role != 'admin' and any(folder.data and 'files' in folder.data for folder in folders):
+    if any(folder.data and 'files' in folder.data for folder in folders):
         user_group_ids = {group.id for group in await Groups.get_groups_by_member_id(user.id, db=db)}
 
     # Verify folder data integrity
@@ -167,7 +167,7 @@ async def create_folder(
         parent = await Folders.get_folder_by_id(form_data.parent_id, db=db)
         if parent and parent.user_id != user.id:
             # Creating subfolder in someone else's shared folder
-            if user.role != 'admin' and not await _has_folder_access(user.id, parent, 'write', db):
+            if not await _has_folder_access(user.id, parent, 'write', db):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -299,7 +299,7 @@ async def get_folder_by_id(
 
     # Check shared access
     folder = await Folders.get_folder_by_id(id, db=db)
-    if folder and (user.role == 'admin' or await _has_folder_access(user.id, folder, 'read', db)):
+    if folder and (await _has_folder_access(user.id, folder, 'read', db)):
         grants = await AccessGrants.get_grants_by_resource('folder', id, db=db)
         return {**folder.model_dump(), 'access_grants': [g.model_dump() for g in grants]}
 
@@ -327,7 +327,7 @@ async def update_folder_name_by_id(
     if not folder:
         # Check shared write access
         folder = await Folders.get_folder_by_id(id, db=db)
-        if not folder or (user.role != 'admin' and not await _has_folder_access(user.id, folder, 'write', db)):
+        if not folder or (not await _has_folder_access(user.id, folder, 'write', db)):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=ERROR_MESSAGES.NOT_FOUND,
@@ -460,7 +460,7 @@ async def update_folder_is_expanded_by_id(
     folder = await Folders.get_folder_by_id_and_user_id(id, user.id, db=db)
     if not folder:
         folder = await Folders.get_folder_by_id(id, db=db)
-        if folder and (user.role == 'admin' or await _has_folder_access(user.id, folder, 'read', db)):
+        if folder and (await _has_folder_access(user.id, folder, 'read', db)):
             return folder
 
     if folder:
@@ -509,7 +509,7 @@ async def update_folder_access_by_id(
         )
 
     # Only owner, admin, or write-granted user can update access
-    if user.role != 'admin' and user.id != folder.user_id:
+    if user.id != folder.user_id:
         if not await _has_folder_access(user.id, folder, 'write', db):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -566,8 +566,7 @@ async def get_shared_folder_chats(
         )
 
     is_owner = user.id == folder.user_id
-    is_admin = user.role == 'admin'
-    has_write = is_owner or is_admin or await _has_folder_access(user.id, folder, 'write', db)
+    has_write = is_owner or await _has_folder_access(user.id, folder, 'write', db)
     has_read = has_write or await _has_folder_access(user.id, folder, 'read', db)
 
     if not has_read:
@@ -628,8 +627,7 @@ async def mark_folder_chats_read_by_id(
         )
 
     is_owner = user.id == folder.user_id
-    is_admin = user.role == 'admin'
-    if not (is_owner or is_admin or await _has_folder_access(user.id, folder, 'read', db)):
+    if not (is_owner or await _has_folder_access(user.id, folder, 'read', db)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
@@ -637,7 +635,7 @@ async def mark_folder_chats_read_by_id(
 
     folder_ids = (
         await Folders.get_folder_ids_by_id_and_user_id_in_subtree(id, folder.user_id, db=db)
-        if is_owner or is_admin
+        if is_owner
         else [id]
     )
     updated_count = await Chats.mark_chats_read_by_folder_ids(user.id, folder_ids, db=db)
@@ -667,18 +665,7 @@ async def delete_folder_by_id(
     folder = await Folders.get_folder_by_id_and_user_id(id, user.id, db=db)
 
     if not folder:
-        # Deletion cascades into the owner's data, so only the owner or an admin may delete
-        folder = await Folders.get_folder_by_id(id, db=db)
-        if not folder:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=ERROR_MESSAGES.NOT_FOUND,
-            )
-        if user.role != 'admin':
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=ERROR_MESSAGES.ACCESS_PROHIBITED,
-            )
+        raise HTTPException(status_code=404, detail=ERROR_MESSAGES.NOT_FOUND)
 
     folder_owner_id = folder.user_id
 

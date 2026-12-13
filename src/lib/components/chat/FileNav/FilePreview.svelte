@@ -368,35 +368,13 @@
 					{searchTarget}
 				/>
 			</div>
-		{:else if isHtml && !showRaw && serveUrl}
-			{#if overlay}
-				<div class="absolute top-0 left-0 right-0 bottom-0 z-10"></div>
-			{/if}
-			<iframe
-				src={serveUrl}
-				sandbox="{($settings?.iframeSandboxAllowScripts ?? true)
-					? 'allow-scripts'
-					: ''}{($settings?.iframeSandboxAllowDownloads ?? true)
-					? ' allow-downloads'
-					: ''}{($settings?.iframeSandboxAllowForms ?? true)
-					? ' allow-forms'
-					: ''}{($settings?.iframeSandboxAllowSameOrigin ?? false) ? ' allow-same-origin' : ''}"
-				class="w-full h-full border-none bg-white"
-				title="HTML Preview"
-			/>
 		{:else if isHtml && !showRaw}
 			{#if overlay}
 				<div class="absolute top-0 left-0 right-0 bottom-0 z-10"></div>
 			{/if}
 			<iframe
 				srcdoc={injectCsp(fileContent, $config?.ui?.iframe_csp ?? '')}
-				sandbox="{($settings?.iframeSandboxAllowScripts ?? true)
-					? 'allow-scripts'
-					: ''}{($settings?.iframeSandboxAllowDownloads ?? true)
-					? ' allow-downloads'
-					: ''}{($settings?.iframeSandboxAllowForms ?? true)
-					? ' allow-forms'
-					: ''}{($settings?.iframeSandboxAllowSameOrigin ?? false) ? ' allow-same-origin' : ''}"
+				sandbox=""
 				class="w-full h-full border-none bg-white"
 				title="HTML Preview"
 			/>

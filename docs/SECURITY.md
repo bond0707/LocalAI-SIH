@@ -1,3 +1,11 @@
+# Security guidance for the local edition
+
+Keep confidential material on premises. If an incident is suspected, restrict access, preserve evidence locally and contact the designated internal security administrator. Never attach real prompts, credentials, documents, database files, private hostnames, keys or raw logs to an external report. Reproduce any report with synthetic data in an isolated environment.
+
+Review the [deployment boundaries](OFFLINE.md#verify-the-deployment) and [change record](../new_updates.md) for this fork. The following upstream policy applies to reports for Open WebUI itself.
+
+---
+
 # Security Policy
 
 Our goal is to protect Open WebUI's users and their data, and to handle security reports with a clear, consistent, and publicly documented process.

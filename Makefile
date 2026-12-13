@@ -1,33 +1,30 @@
+# Runtime operations use only pre-staged images. Build separately on a staging host.
+.PHONY: local start install stop remove preflight check build startAndBuild update
+local:
+	sh backend/start.sh
 
-ifneq ($(shell which docker-compose 2>/dev/null),)
-    DOCKER_COMPOSE := docker-compose
-else
-    DOCKER_COMPOSE := docker compose
-endif
-
-install:
-	$(DOCKER_COMPOSE) up -d
-
-remove:
-	@chmod +x confirm_remove.sh
-	@./confirm_remove.sh
-
-start:
-	$(DOCKER_COMPOSE) start
-startAndBuild: 
-	$(DOCKER_COMPOSE) up -d --build
+start install:
+	docker compose up -d --no-build --pull never
 
 stop:
-	$(DOCKER_COMPOSE) stop
+	docker compose stop
+
+remove:
+	docker compose down
+
+preflight:
+	backend/.venv/bin/python -B scripts/check-offline.py
+
+check:
+	docker compose config --quiet
+	backend/.venv/bin/python -m unittest discover -s backend/test
+	npm run test:frontend -- --run
+
+build:
+	npm run build
+	docker compose build open-webui gateway
+
+startAndBuild: build start
 
 update:
-	# Calls the LLM update script
-	chmod +x update_ollama_models.sh
-	@./update_ollama_models.sh
-	@git pull
-	$(DOCKER_COMPOSE) down
-	# Make sure the ollama-webui container is stopped before rebuilding
-	@docker stop open-webui || true
-	$(DOCKER_COMPOSE) up --build -d
-	$(DOCKER_COMPOSE) start
-
+	sh docker-update-models.sh

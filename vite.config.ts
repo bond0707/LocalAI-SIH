@@ -3,7 +3,10 @@ import { defineConfig } from 'vite';
 
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 
-const backendTarget = process.env.WEBUI_BACKEND_URL || 'http://localhost:8080';
+const backendTarget = process.env.WEBUI_BACKEND_URL || 'http://127.0.0.1:8080';
+if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}\/?$/.test(backendTarget)) {
+	throw new Error('Development requires a loopback WEBUI_BACKEND_URL.');
+}
 
 export default defineConfig({
 	plugins: [
@@ -23,30 +26,30 @@ export default defineConfig({
 		APP_BUILD_HASH: JSON.stringify(process.env.APP_BUILD_HASH || 'dev-build')
 	},
 	build: {
-		sourcemap: true
+		sourcemap: false
 	},
 	server: {
 		proxy: {
 			'/api': {
 				target: backendTarget,
-				changeOrigin: true,
+				changeOrigin: false,
 				ws: true
 			},
 			'/ollama': {
 				target: backendTarget,
-				changeOrigin: true
+				changeOrigin: false
 			},
 			'/openai': {
 				target: backendTarget,
-				changeOrigin: true
+				changeOrigin: false
 			},
 			'/oauth': {
 				target: backendTarget,
-				changeOrigin: true
+				changeOrigin: false
 			},
 			'/ws': {
 				target: backendTarget,
-				changeOrigin: true,
+				changeOrigin: false,
 				ws: true
 			}
 		}
@@ -55,6 +58,6 @@ export default defineConfig({
 		format: 'es'
 	},
 	esbuild: {
-		pure: process.env.ENV === 'dev' ? [] : ['console.log', 'console.debug', 'console.error']
+		pure: ['console.log', 'console.debug', 'console.info', 'console.error']
 	}
 });

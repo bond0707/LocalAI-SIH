@@ -1,6 +1,5 @@
 import type { Writable } from 'svelte/store';
 import { v4 as uuidv4 } from 'uuid';
-import sha256 from 'js-sha256';
 import DOMPurify from 'dompurify';
 import { WEBUI_BASE_URL } from '$lib/constants';
 import type { FileNavOpenRequest } from '$lib/stores';
@@ -302,19 +301,6 @@ export const sanitizeHistory = (history) => {
 	for (const message of Object.values(history.messages)) {
 		message.childrenIds = message.childrenIds.filter((childId) => history.messages[childId]);
 	}
-};
-
-export const getGravatarURL = (email) => {
-	// Trim leading and trailing whitespace from
-	// an email address and force all characters
-	// to lower case
-	const address = String(email).trim().toLowerCase();
-
-	// Create a SHA256 hash of the final string
-	const hash = sha256(address);
-
-	// Grab the actual image URL
-	return `https://www.gravatar.com/avatar/${hash}`;
 };
 
 export const canvasPixelTest = () => {
@@ -1851,14 +1837,9 @@ function ensureReadableStreamAsyncIterator() {
 
 async function ensurePDFjsLoaded() {
 	ensureReadableStreamAsyncIterator();
-	if (!window.pdfjsLib) {
-		const pdfjs = await import('pdfjs-dist');
-		pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-		if (!window.pdfjsLib) {
-			throw new Error('pdfjsLib is required for PDF extraction');
-		}
-	}
-	return window.pdfjsLib;
+	const pdfjs = await import('pdfjs-dist');
+	pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+	return pdfjs;
 }
 
 export const extractContentFromFile = async (file: File) => {
@@ -1887,15 +1868,22 @@ export const extractContentFromFile = async (file: File) => {
 	async function extractPdfText(file: File) {
 		const pdfjsLib = await ensurePDFjsLoaded();
 		const arrayBuffer = await file.arrayBuffer();
-		const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-		let allText = '';
-		for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-			const page = await pdf.getPage(pageNum);
-			const content = await page.getTextContent();
-			const strings = content.items.map((item: any) => item.str);
-			allText += strings.join(' ') + '\n';
+		const task = pdfjsLib.getDocument({ data: arrayBuffer, isEvalSupported: false });
+		try {
+			const pdf = await task.promise;
+			if (pdf.numPages > 500) throw new Error('Split this PDF into documents of 500 pages or less.');
+			let allText = '';
+			for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+				const page = await pdf.getPage(pageNum);
+				const content = await page.getTextContent();
+				allText += content.items.map((item) => 'str' in item ? item.str : '').join(' ') + '\n';
+				page.cleanup();
+				if (allText.length > 2000000) throw new Error('Split this file into smaller documents.');
+			}
+			return allText;
+		} finally {
+			await task.destroy();
 		}
-		return allText;
 	}
 
 	// Reads file as text using FileReader

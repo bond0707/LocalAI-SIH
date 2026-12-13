@@ -39,6 +39,10 @@ try:
 except ImportError:
     print('dotenv not installed, skipping...')
 
+from open_webui.local_policy import configure_environment, signing_key
+
+configure_environment()
+
 DOCKER = os.getenv('DOCKER', 'False').lower() == 'true'
 
 USE_CUDA = os.getenv('USE_CUDA_DOCKER', 'false')
@@ -243,14 +247,17 @@ if FROM_INIT_PY:
 
     DATA_DIR = Path(os.getenv('DATA_DIR', OPEN_WEBUI_DIR / 'data'))
 
-STATIC_DIR = Path(os.getenv('STATIC_DIR', OPEN_WEBUI_DIR / 'static'))
-
 FONTS_DIR = Path(os.getenv('FONTS_DIR', OPEN_WEBUI_DIR / 'static' / 'fonts'))
 
 FRONTEND_BUILD_DIR = Path(os.getenv('FRONTEND_BUILD_DIR', BASE_DIR / 'build')).resolve()
 
 if FROM_INIT_PY:
     FRONTEND_BUILD_DIR = Path(os.getenv('FRONTEND_BUILD_DIR', OPEN_WEBUI_DIR / 'frontend')).resolve()
+
+# Only serve immutable application assets. Never clear or publish a user-supplied directory.
+STATIC_DIR = FRONTEND_BUILD_DIR / 'static'
+if not STATIC_DIR.is_dir():
+    STATIC_DIR = OPEN_WEBUI_DIR / 'static'
 
 ####################################
 # Database
@@ -742,12 +749,7 @@ ENABLE_SIGNUP_PASSWORD_CONFIRMATION = os.getenv('ENABLE_SIGNUP_PASSWORD_CONFIRMA
 # Secret key & cookies
 ####################################
 
-# WEBUI_JWT_SECRET_KEY is deprecated; use WEBUI_SECRET_KEY instead.
-# No hardcoded fallback by design: the supported start scripts set/auto-generate it; unset is rejected below.
-WEBUI_SECRET_KEY = os.getenv(
-    'WEBUI_SECRET_KEY',
-    os.getenv('WEBUI_JWT_SECRET_KEY', ''),
-)
+WEBUI_SECRET_KEY = signing_key(DATA_DIR, os.getenv('WEBUI_SECRET_KEY') or os.getenv('WEBUI_JWT_SECRET_KEY', ''))
 
 ENABLE_VALVE_ENCRYPTION = os.getenv('ENABLE_VALVE_ENCRYPTION', 'False').lower() == 'true'
 
@@ -761,16 +763,6 @@ WEBUI_AUTH_COOKIE_SECURE = (
     ).lower()
     == 'true'
 )
-
-if WEBUI_AUTH and WEBUI_SECRET_KEY == '':
-    raise SystemExit(
-        'WEBUI_SECRET_KEY is not set. It is a hard requirement when authentication is enabled.\n'
-        'The supported start methods set or auto-generate it for you: use start.sh (Linux/macOS), '
-        'start_windows.bat (Windows), or `open-webui serve`.\n'
-        'If you start the backend another way (e.g. invoking uvicorn directly, which is unsupported), '
-        'you must set WEBUI_SECRET_KEY yourself to a long random value.\n'
-        'See https://docs.openwebui.com/reference/env-configuration#webui_secret_key'
-    )
 
 ENABLE_COMPRESSION_MIDDLEWARE = os.getenv('ENABLE_COMPRESSION_MIDDLEWARE', 'True').lower() == 'true'
 

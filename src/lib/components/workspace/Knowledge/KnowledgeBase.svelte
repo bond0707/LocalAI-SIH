@@ -507,10 +507,10 @@
 
 	// Collect files from a directory without uploading.
 	const collectDirectoryFiles = async (): Promise<DirectoryFileEntry[] | null> => {
-		const isFileSystemAccessSupported = 'showDirectoryPicker' in window;
+		const isFileSystemAccessSupported = typeof window.showDirectoryPicker === 'function';
 
 		try {
-			if (isFileSystemAccessSupported) {
+			if (isFileSystemAccessSupported && window.showDirectoryPicker) {
 				const dirHandle = await window.showDirectoryPicker();
 				const collected: DirectoryFileEntry[] = [];
 

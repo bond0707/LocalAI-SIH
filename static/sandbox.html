@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; base-uri 'none'; form-action 'none'" />
+	<title>Local Python sandbox</title>
+</head>
+<body>
+<script>
+	// Only an opaque-origin frame may launch a worker. Never run code in
+	// the application's window, even when this file is opened directly.
+	window.addEventListener('message', (event) => {
+		if (self.origin !== 'null' || parent === self || event.source !== parent) return;
+		const port = event.ports[0];
+		if (!port) return;
+		const { source, job } = event.data;
+		let worker;
+		let url;
+		const finish = (result) => {
+			worker?.terminate();
+			if (url) URL.revokeObjectURL(url);
+			port.postMessage(result);
+			port.close();
+		};
+		try {
+			url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+			worker = new Worker(url);
+			worker.onmessage = (event) => finish(event.data);
+			worker.onerror = (event) => finish({ stderr: event.message || 'Local Python failed to start.' });
+			worker.postMessage(job);
+		} catch (error) {
+			finish({ stderr: String(error) });
+		}
+	}, { once: true });
+</script>
+</body>
+</html>

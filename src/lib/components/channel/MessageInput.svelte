@@ -962,11 +962,9 @@
 													replyToMessage = null;
 												}
 											}}
-											on:paste={async (e) => {
-												e = e.detail.event;
-												console.log(e);
-
-												const clipboardData = e.clipboardData || window.clipboardData;
+											on:paste={async (paste) => {
+												const e: ClipboardEvent = paste.detail.event ?? paste;
+												const clipboardData = e.clipboardData;
 
 												if (clipboardData && clipboardData.items) {
 													for (const item of clipboardData.items) {

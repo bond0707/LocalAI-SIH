@@ -270,7 +270,7 @@ async def get_note_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and (
             not await AccessGrants.has_access(
@@ -285,8 +285,7 @@ async def get_note_by_id(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=ERROR_MESSAGES.DEFAULT())
 
     write_access = (
-        user.role == 'admin'
-        or (user.id == note.user_id)
+        user.id == note.user_id
         or await AccessGrants.has_access(
             user_id=user.id,
             resource_type='note',
@@ -324,7 +323,7 @@ async def get_note_chat_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,
@@ -414,7 +413,7 @@ async def get_note_chats_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,
@@ -472,7 +471,7 @@ async def create_note_chat_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,
@@ -542,7 +541,7 @@ async def update_note_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,
@@ -622,7 +621,7 @@ async def update_note_access_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,
@@ -680,7 +679,7 @@ async def pin_note_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,
@@ -729,7 +728,7 @@ async def delete_note_by_id(
     if not note:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=ERROR_MESSAGES.NOT_FOUND)
 
-    if user.role != 'admin' and (
+    if (
         user.id != note.user_id
         and not await AccessGrants.has_access(
             user_id=user.id,

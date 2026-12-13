@@ -39,6 +39,8 @@ from open_webui.models.files import (
 from open_webui.models.groups import Groups
 from open_webui.models.knowledge import Knowledges
 from open_webui.models.users import Users
+from open_webui.retrieval.loaders.local_ocr import IMAGE_EXTENSIONS, LocalScanLoader
+from open_webui.utils.access_control import has_permission
 from open_webui.retrieval.vector.async_client import ASYNC_VECTOR_DB_CLIENT
 from open_webui.routers.audio import transcribe
 from open_webui.routers.retrieval import ProcessFileForm, process_file
@@ -122,7 +124,33 @@ def _media_supported_for_extraction(
 ) -> bool:
     if supported is None:
         return content_extraction_engine == 'external'
-    return bool(content_extraction_engine and _matches_configured_mime_type(supported, content_type))
+    return _matches_configured_mime_type(supported, content_type)
+
+
+@router.post('/scan')
+async def scan_document(file: UploadFile, user=Depends(get_verified_user)):
+    """Preview a scan without creating a stored file, vector collection or chat."""
+    if user.role != 'admin' and not await has_permission(user.id, 'chat.file_upload', await Config.get('user.permissions')):
+        raise HTTPException(403, 'File uploads are disabled for this account.')
+    ext = Path(file.filename or '').suffix.lower().lstrip('.')
+    if ext not in IMAGE_EXTENSIONS | {'pdf'}:
+        raise HTTPException(415, 'Choose a PDF, PNG, JPEG, WebP, TIFF or BMP file.')
+    if not file.size or file.size > 20 * 1024 * 1024:
+        raise HTTPException(413, 'Choose a non-empty file of at most 20 MB.')
+    try:
+        loader = LocalScanLoader(file.file, pdf=ext == 'pdf')
+        docs = await asyncio.to_thread(loader.load)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(422, 'Cannot read this file. Check the format, encryption and scan quality.') from exc
+    return {
+        'pages': len(docs),
+        'ocr_pages': sum(1 for doc in docs if doc.metadata['ocr']),
+        'text': '\n\n'.join(
+            (f"[Page {doc.metadata['page_label']}]\n" if len(docs) > 1 else '') + doc.page_content for doc in docs
+        ),
+    }
 
 
 async def process_uploaded_file(
@@ -209,7 +237,6 @@ async def process_uploaded_file(
                     knowledge = await Knowledges.get_knowledge_by_id(id=knowledge_id, db=db_session)
                     can_write = bool(knowledge) and (
                         knowledge.user_id == user.id
-                        or user.role == 'admin'
                         or await AccessGrants.has_access(
                             user_id=user.id,
                             resource_type='knowledge',
@@ -279,6 +306,8 @@ async def upload_file(
     user=Depends(get_verified_user),
     db: AsyncSession = Depends(get_async_session),
 ):
+    if user.role != 'admin' and not await has_permission(user.id, 'chat.file_upload', await Config.get('user.permissions')):
+        raise HTTPException(403, 'File uploads are disabled for this account.')
     result = await upload_file_handler(
         request,
         file=file,
@@ -599,7 +628,7 @@ async def get_file_by_id(id: str, user=Depends(get_verified_user), db: AsyncSess
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'read', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'read', user, db=db):
         return file
     else:
         raise HTTPException(
@@ -626,7 +655,7 @@ async def get_file_process_status(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'read', user):
+    if file.user_id == user.id or await has_access_to_file(id, 'read', user):
         if stream:
             MAX_FILE_PROCESSING_DURATION = 3600 * 2
 
@@ -684,7 +713,7 @@ async def get_file_data_content_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'read', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'read', user, db=db):
         return {'content': file.data.get('content', '')}
     else:
         raise HTTPException(
@@ -718,7 +747,7 @@ async def update_file_data_content_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'write', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'write', user, db=db):
         max_size = await Config.get('rag.file.max_size')
         if max_size and len(form_data.content.encode('utf-8')) > int(max_size) * 1024 * 1024:
             raise HTTPException(
@@ -794,7 +823,7 @@ async def get_file_content_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'read', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'read', user, db=db):
         try:
             file_path = await asyncio.to_thread(Storage.get_file, file.path)
             file_path = Path(file_path)
@@ -861,7 +890,7 @@ async def get_html_file_content_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'read', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'read', user, db=db):
         try:
             file_path = await asyncio.to_thread(Storage.get_file, file.path)
             file_path = Path(file_path)
@@ -903,7 +932,7 @@ async def get_file_content_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'read', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'read', user, db=db):
         file_path = file.path
 
         # Handle Unicode filenames
@@ -969,7 +998,7 @@ async def rename_file_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'write', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'write', user, db=db):
         result = await Files.update_file_name_by_id(id, form_data.filename, db=db)
         if result:
             await publish_event(
@@ -1009,7 +1038,7 @@ async def delete_file_by_id(
             detail=ERROR_MESSAGES.NOT_FOUND,
         )
 
-    if file.user_id == user.id or user.role == 'admin' or await has_access_to_file(id, 'write', user, db=db):
+    if file.user_id == user.id or await has_access_to_file(id, 'write', user, db=db):
         # Clean up KB associations and embeddings before deleting
         knowledges = await Knowledges.get_knowledges_by_file_id(id, db=db)
         for knowledge in knowledges:

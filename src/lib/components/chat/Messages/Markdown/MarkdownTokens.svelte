@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { decode } from 'html-entities';
 	import { onMount, getContext } from 'svelte';
-	const i18n = getContext('i18n');
+	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
 
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
@@ -551,20 +551,13 @@
 			/>
 		{/if}
 	{:else if token.type === 'html'}
-		<HtmlToken {id} {token} {onSourceClick} />
+		<HtmlToken {token} />
 	{:else if token.type === 'iframe'}
-		<iframe
-			src="{WEBUI_BASE_URL}/api/v1/files/{token.fileId}/content"
-			title={token.fileId}
-			width="100%"
-			frameborder="0"
-			on:load={(e) => {
-				try {
-					e.currentTarget.style.height =
-						e.currentTarget.contentWindow.document.body.scrollHeight + 20 + 'px';
-				} catch {}
-			}}
-		></iframe>
+		{#if /^[a-zA-Z0-9_-]+$/.test(token.fileId)}
+			<a href="{WEBUI_BASE_URL}/api/v1/files/{token.fileId}/content" download>
+				{$i18n.t('Download')}
+			</a>
+		{/if}
 	{:else if token.type === 'paragraph'}
 		{#if paragraphTag == 'span'}
 			<span dir="auto">

@@ -15,6 +15,8 @@ import aiohttp
 from aiocache import cached
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from open_webui import local_models
+from starlette.background import BackgroundTask
 from open_webui.config import UPLOAD_DIR
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.env import (
@@ -81,6 +83,7 @@ async def send_get_request(
 
         async with session.get(
             url,
+            allow_redirects=False,
             headers=headers,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
             timeout=_MODEL_LIST_TIMEOUT,
@@ -108,7 +111,15 @@ async def send_request(
 ):
     r = None
     streaming = False
+    release = None
     try:
+        if url == f'{local_models.endpoint()}/api/chat':
+            release = await local_models.queue.enter(user.id)
+            body = JSONCodec.loads(payload)
+            async with local_models.client() as local:
+                caps = await local_models.installed(local, body.get('model'), 'completion')
+            local_models.constrain(body, caps)
+            payload = JSONCodec.dumps(body)
         session = await get_session()
 
         headers = {
@@ -129,11 +140,14 @@ async def send_request(
             method,
             url,
             data=payload,
+            allow_redirects=False,
             headers=headers,
             ssl=AIOHTTP_CLIENT_SESSION_SSL,
             timeout=get_client_timeout(stream=stream),
         )
 
+        if 300 <= r.status < 400:
+            raise HTTPException(502, 'Local model redirects are disabled.')
         if not r.ok:
             try:
                 res = await r.json(loads=JSONCodec.loads)
@@ -170,12 +184,27 @@ async def send_request(
             if content_type:
                 response_headers['Content-Type'] = content_type
 
-            streaming = True
-            return StreamingResponse(
-                stream_wrapper(r, passthrough=passthrough),
-                status_code=r.status,
-                headers=response_headers,
+            async def finish():
+                try:
+                    await cleanup_response(r)
+                finally:
+                    if release:
+                        release()
+
+            async def upstream():
+                try:
+                    async for chunk in stream_wrapper(r, passthrough=passthrough):
+                        yield chunk
+                finally:
+                    if release:
+                        release()
+
+            response = StreamingResponse(
+                upstream(), status_code=r.status, headers=response_headers,
+                background=BackgroundTask(finish),
             )
+            streaming = True
+            return response
         else:
             try:
                 return await r.json(loads=JSONCodec.loads)
@@ -191,7 +220,11 @@ async def send_request(
         )
     finally:
         if not streaming:
-            await cleanup_response(r)
+            try:
+                await cleanup_response(r)
+            finally:
+                if release:
+                    release()
 
 
 def get_api_key(idx, url, configs):
@@ -375,80 +408,19 @@ async def get_ollama_connection_config() -> tuple[list, dict]:
     return config.get('ollama.base_urls', []), config.get('ollama.api_configs', {})
 
 
-@cached(
-    ttl=MODELS_CACHE_TTL,
-    # key_builder (not key) is the per-call hook in aiocache 0.12; `key=` is a
-    # static key, so a `key=lambda` collapsed every caller to one shared entry.
-    key_builder=lambda _func, request, user=None: f'ollama_all_models_{user.id}' if user else 'ollama_all_models',
-)
+@cached(ttl=2, key="local_ollama_inventory")
 async def get_all_models(request: Request, user: UserModel | None = None):
-    """Aggregate model tags from every enabled Ollama backend."""
-    log.info('get_all_models()')
-
-    if not await Config.get('ollama.enable'):
-        models_dict: dict = {'models': []}
-        request.app.state.OLLAMA_MODELS = {}
-        return models_dict
-
-    # Fan-out tag requests to every backend
-    tasks = []
-    base_urls = await Config.get('ollama.base_urls', [])
-    api_configs = await Config.get('ollama.api_configs', {})
-    for idx, url in enumerate(base_urls):
-        api_config = resolve_api_config(api_configs, idx, url)
-        if not api_config:
-            tasks.append(send_get_request(f'{url}/api/tags', user=user))
-        elif api_config.get('enable', True):
-            tasks.append(send_get_request(f'{url}/api/tags', api_config.get('key'), user=user))
-        else:
-            tasks.append(asyncio.ensure_future(asyncio.sleep(0, None)))
-
-    responses = await asyncio.gather(*tasks)
-
-    # Track which backends failed so we can skip them for /api/ps
-    failed_idxs: set[int] = set()
-
-    # Post-process each response: apply prefix_id, tags, model filtering
-    for idx, response in enumerate(responses):
-        if not response:
-            failed_idxs.add(idx)
-            continue
-        url = base_urls[idx]
-        api_config = resolve_api_config(api_configs, idx, url)
-
-        connection_type = api_config.get('connection_type', 'local')
-        prefix_id = api_config.get('prefix_id')
-        allowed_tags = api_config.get('tags', [])
-        allowed_model_ids = api_config.get('model_ids', [])
-
-        if allowed_model_ids and 'models' in response:
-            response['models'] = [m for m in response['models'] if m['model'] in allowed_model_ids]
-
-        for m in response.get('models', []):
-            if prefix_id:
-                m['model'] = f'{prefix_id}.{m["model"]}'
-                if m.get('name'):
-                    m['name'] = f'{prefix_id}.{m["name"]}'
-            if allowed_tags:
-                m['tags'] = allowed_tags
-            if connection_type:
-                m['connection_type'] = connection_type
-
-    models_dict = {'models': merge_models_lists(r.get('models', []) if r else None for r in responses)}
-
-    # Annotate with expiry info from loaded-model state
+    """No proxies, cloud aliases, embeddings or remote backends in the chat selector."""
     try:
-        loaded = await get_ollama_loaded_models(request, user=user, skip_idxs=failed_idxs)
-        expires_map = {m['model']: m['expires_at'] for m in loaded['models'] if 'expires_at' in m}
-        for m in models_dict['models']:
-            if m['model'] in expires_map:
-                dt = datetime.fromisoformat(expires_map[m['model']])
-                m['expires_at'] = int(dt.timestamp())
-    except Exception as exc:
-        log.debug('Failed to get loaded models: %s', exc)
-
-    request.app.state.OLLAMA_MODELS = {m['model']: m for m in models_dict['models']}
-    return models_dict
+        inventory = await local_models.inventory(include_embeddings=True)
+        request.app.state.local_ollama_online = True
+    except HTTPException:
+        inventory = []
+        request.app.state.local_ollama_online = False
+    request.app.state.local_embedding = local_models.embedding_status(inventory)
+    models = [m for m in inventory if 'completion' in m['capabilities']]
+    request.app.state.OLLAMA_MODELS = {m['model']: m for m in models}
+    return {'models': models}
 
 
 async def get_filtered_models(models, user, db=None):
@@ -491,7 +463,7 @@ async def get_ollama_tags(
         result = await send_request(f'{url}/api/tags', 'GET', key=key, user=user)
 
     if user.role == 'user' and not BYPASS_MODEL_ACCESS_CONTROL:
-        result['models'] = await get_filtered_models(result, user)
+        return {'models': await get_filtered_models(result, user)}
 
     return result
 

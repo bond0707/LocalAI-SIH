@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import logging
 
+from anyio import CapacityLimiter, to_thread
+from open_webui.utils.local_exports import MEDIA, ExportForm, render_export
+
 import black
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from open_webui.config import DATA_DIR, ENABLE_ADMIN_EXPORT
@@ -18,6 +21,21 @@ from starlette.responses import FileResponse
 log = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+_export_slots = CapacityLimiter(2)
+
+
+@router.post('/export')
+async def export_response(form_data: ExportForm, user=Depends(get_verified_user)):
+    try:
+        payload = await to_thread.run_sync(render_export, form_data, limiter=_export_slots)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(
+        payload, media_type=MEDIA[form_data.format],
+        headers={'Content-Disposition': f'attachment; filename="response.{form_data.format}"'},
+    )
 
 
 @router.get('/gravatar')

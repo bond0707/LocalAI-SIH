@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 from fpdf import FPDF
 from markdown import markdown
-from open_webui.env import FONTS_DIR, STATIC_DIR
+from open_webui.env import FONTS_DIR, OPEN_WEBUI_DIR
 from open_webui.models.chats import ChatTitleMessagesForm
 
 
@@ -27,7 +27,7 @@ class PDFGenerator:
         self.messages_html = None
         self.form_data = form_data
 
-        self.css = Path(STATIC_DIR / 'assets' / 'pdf-style.css').read_text()
+        self.css = (OPEN_WEBUI_DIR / 'static/assets/pdf-style.css').read_text(encoding='utf-8')
 
     def format_timestamp(self, timestamp: float) -> str:
         """Convert a UNIX timestamp to a formatted date string."""
@@ -44,7 +44,7 @@ class PDFGenerator:
         content = escape(message.get('content', ''))
         timestamp = message.get('timestamp')
 
-        model = escape(message.get('model') if role == 'assistant' else '')
+        model = escape((message.get('model') or '') if role == 'assistant' else '')
 
         date_str = escape(self.format_timestamp(timestamp) if timestamp else '')
 

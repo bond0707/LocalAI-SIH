@@ -183,12 +183,23 @@ class UpdateProfileForm(BaseModel):
         return validate_profile_image_url(v)
 
 
-class UserGroupIdsModel(UserModel):
-    group_ids: list[str] = []
+class UserModelResponse(BaseModel):
+    """Account directory entry. Never serialize the user's settings, variables or integration data."""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    role: str
+    email: str
+    name: str
+    username: str | None = None
+    profile_image_url: str | None = None
+    created_at: int
+    updated_at: int
+    last_active_at: int
 
 
-class UserModelResponse(UserModel):
-    model_config = ConfigDict(extra='allow')
+class UserGroupIdsModel(UserModelResponse):
+    group_ids: list[str] = Field(default_factory=list)
 
 
 class UserListResponse(BaseModel):

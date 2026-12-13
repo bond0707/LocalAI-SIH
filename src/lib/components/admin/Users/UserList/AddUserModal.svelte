@@ -62,11 +62,15 @@
 				show = false;
 			}
 		} else {
-			if (inputFiles) {
+			if (inputFiles?.length) {
 				loading = true;
 
 				const file = inputFiles[0];
 				const reader = new FileReader();
+				reader.onerror = () => {
+					loading = false;
+					toast.error($i18n.t('File not found.'));
+				};
 
 				reader.onload = async (e) => {
 					const csv = e.target.result;
@@ -76,7 +80,7 @@
 
 					for (const [idx, row] of rows.entries()) {
 						const columns = row.split(',').map((col) => col.trim());
-						console.debug(idx, columns);
+						if (!row.trim()) continue;
 
 						if (idx > 0) {
 							if (
@@ -91,7 +95,8 @@
 					}
 
 					let userCount = 0;
-					const BATCH_SIZE = 10;
+					// Bound concurrent password hashing on small, shared hosts.
+					const BATCH_SIZE = 2;
 
 					for (let i = 0; i < validRows.length; i += BATCH_SIZE) {
 						const batch = validRows.slice(i, i + BATCH_SIZE);
@@ -132,6 +137,7 @@
 				};
 
 				reader.readAsText(file, 'utf-8');
+				return;
 			} else {
 				toast.error($i18n.t('File not found.'));
 			}

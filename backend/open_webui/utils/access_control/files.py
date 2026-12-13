@@ -30,8 +30,7 @@ async def has_access_to_file(
     - Channels the user is a member of
     - Shared chats
 
-    NOTE: This does NOT check direct file ownership — callers should check
-    file.user_id == user.id separately before calling this.
+    Direct ownership is always checked first, regardless of role.
     """
     file = await Files.get_file_by_id(file_id, db=db)
     log.debug('Checking if user has %s access to file', access_type)
@@ -142,9 +141,6 @@ async def get_accessible_folder_files(
         for entry in entries
         if isinstance(entry, dict) and entry.get('type') in FOLDER_FILE_TYPES and entry.get('id')
     ]
-    if user.role == 'admin':
-        return entries
-
     if user_group_ids is None:
         user_group_ids = {group.id for group in await Groups.get_groups_by_member_id(user.id, db=db)}
 
