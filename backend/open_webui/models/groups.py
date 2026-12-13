@@ -1,12 +1,13 @@
 import logging
 import time
 import uuid
-from typing import Optional
+from typing import Annotated, Optional
 
 from open_webui.env import DEFAULT_GROUP_SHARE_PERMISSION
 from open_webui.internal.db import Base, JSONField, get_async_db_context
+from open_webui.local_policy import offline_permissions
 from open_webui.models.files import FileMetadataResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict
 from sqlalchemy import (
     JSON,
     BigInteger,
@@ -62,7 +63,7 @@ class GroupModel(BaseModel):
     data: Optional[dict] = None
     meta: Optional[dict] = None
 
-    permissions: Optional[dict] = None
+    permissions: Optional[Annotated[dict, AfterValidator(offline_permissions)]] = None
 
     created_at: int  # timestamp in epoch
     updated_at: int  # timestamp in epoch
@@ -116,7 +117,7 @@ class GroupInfoResponse(BaseModel):
 class GroupForm(BaseModel):
     name: str
     description: str
-    permissions: Optional[dict] = None
+    permissions: Optional[Annotated[dict, AfterValidator(offline_permissions)]] = None
     data: Optional[dict] = None
 
 

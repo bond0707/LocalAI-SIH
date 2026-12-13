@@ -1,4 +1,5 @@
 <script>
+	import { fillPermissions } from '$lib/constants/permissions';
 	import { toast } from 'svelte-sonner';
 	import { onMount, getContext } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -48,8 +49,7 @@
 			return (b.member_count ?? 0) - (a.member_count ?? 0) || a.name.localeCompare(b.name);
 		});
 
-	/** @type {any} */
-	let defaultPermissions = {};
+	let defaultPermissions = fillPermissions();
 
 	let showAddGroupModal = false;
 	let showDefaultPermissionsModal = false;
@@ -79,8 +79,6 @@
 
 	/** @param {any} group */
 	const updateDefaultPermissionsHandler = async (group) => {
-		console.debug(group.permissions);
-
 		const res = await updateUserDefaultPermissions(localStorage.token, group.permissions).catch(
 			(error) => {
 				toast.error(`${error}`);
@@ -90,7 +88,7 @@
 
 		if (res) {
 			toast.success($i18n.t('Default permissions updated successfully'));
-			defaultPermissions = await getUserDefaultPermissions(localStorage.token);
+			defaultPermissions = fillPermissions(await getUserDefaultPermissions(localStorage.token));
 		}
 	};
 
@@ -100,20 +98,23 @@
 			return;
 		}
 
-		defaultPermissions = await getUserDefaultPermissions(localStorage.token);
+		defaultPermissions = fillPermissions(await getUserDefaultPermissions(localStorage.token));
 		await setGroups();
 		loaded = true;
 	});
 </script>
 
 {#if loaded}
-	<EditGroupModal
-		bind:show={showAddGroupModal}
-		edit={false}
-		tabs={['general', 'permissions']}
-		permissions={defaultPermissions}
-		onSubmit={addGroupHandler}
-	/>
+	{#if showAddGroupModal}
+		<EditGroupModal
+			bind:show={showAddGroupModal}
+			edit={false}
+			tabs={['general', 'permissions']}
+			{defaultPermissions}
+			permissions={fillPermissions({}, true)}
+			onSubmit={addGroupHandler}
+		/>
+	{/if}
 
 	<div>
 		<div class="sticky top-0 z-10 bg-white dark:bg-gray-900">
@@ -234,7 +235,7 @@
 		<EditGroupModal
 			bind:show={showDefaultPermissionsModal}
 			tabs={['permissions']}
-			permissions={defaultPermissions}
+			permissions={fillPermissions(defaultPermissions)}
 			custom={false}
 			onSubmit={updateDefaultPermissionsHandler}
 		/>

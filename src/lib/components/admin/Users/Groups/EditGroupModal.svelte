@@ -6,11 +6,15 @@
 	import Spinner from '$lib/components/common/Spinner.svelte';
 	import Modal from '$lib/components/common/Modal.svelte';
 	import General from './General.svelte';
-	import Permissions from './Permissions.svelte';
+	import GroupPermissions from './Permissions.svelte';
 	import Users from './Users.svelte';
 	import GroupPreviewPanel from './GroupPreviewPanel.svelte';
-	import { DEFAULT_PERMISSIONS } from '$lib/constants/permissions';
-	import { getUserDefaultPermissions, getUserDefaultPermissionsDefaults } from '$lib/apis/users';
+	import {
+		fillPermissions,
+		type Permissions,
+		type PermissionOverrides
+	} from '$lib/constants/permissions';
+	import { getUserDefaultPermissionsDefaults } from '$lib/apis/users';
 	import UserPlusSolid from '$lib/components/icons/UserPlusSolid.svelte';
 	import WrenchSolid from '$lib/components/icons/WrenchSolid.svelte';
 	import ConfirmDialog from '$lib/components/common/ConfirmDialog.svelte';
@@ -24,8 +28,15 @@
 	export let show = false;
 	export let edit = false;
 
-	export let group = null;
-	export let defaultPermissions = {};
+	export let group: {
+		id: string;
+		name: string;
+		description: string;
+		permissions?: PermissionOverrides;
+		data?: Record<string, unknown>;
+		member_count?: number;
+	} | null = null;
+	export let defaultPermissions: PermissionOverrides = {};
 
 	export let custom = true;
 
@@ -42,7 +53,7 @@
 	export let description = '';
 	export let data = {};
 
-	export let permissions = DEFAULT_PERMISSIONS;
+	export let permissions: Permissions = fillPermissions();
 
 	const submitHandler = async () => {
 		loading = true;
@@ -62,20 +73,9 @@
 
 	const resetToDefaultsHandler = async () => {
 		try {
-			// For user groups: reset to current global default permissions
-			// For default permissions modal: reset to stock/env-var configuration
-			const defaults = custom
-				? await getUserDefaultPermissions(localStorage.token)
-				: await getUserDefaultPermissionsDefaults(localStorage.token);
+			const defaults = custom ? {} : await getUserDefaultPermissionsDefaults(localStorage.token);
 			if (defaults) {
-				permissions = {
-					workspace: { ...DEFAULT_PERMISSIONS.workspace, ...defaults.workspace },
-					sharing: { ...DEFAULT_PERMISSIONS.sharing, ...defaults.sharing },
-					access_grants: { ...DEFAULT_PERMISSIONS.access_grants, ...defaults.access_grants },
-					chat: { ...DEFAULT_PERMISSIONS.chat, ...defaults.chat },
-					features: { ...DEFAULT_PERMISSIONS.features, ...defaults.features },
-					settings: { ...DEFAULT_PERMISSIONS.settings, ...defaults.settings }
-				};
+				permissions = fillPermissions(defaults, custom);
 				toast.success($i18n.t('Permissions reset to defaults'));
 			}
 		} catch (error) {
@@ -88,15 +88,7 @@
 			name = group.name;
 			description = group.description;
 			const loadedPermissions = group?.permissions ?? {};
-			// Create fresh object from defaults, then overlay loaded values
-			permissions = {
-				workspace: { ...DEFAULT_PERMISSIONS.workspace, ...loadedPermissions.workspace },
-				sharing: { ...DEFAULT_PERMISSIONS.sharing, ...loadedPermissions.sharing },
-				access_grants: { ...DEFAULT_PERMISSIONS.access_grants, ...loadedPermissions.access_grants },
-				chat: { ...DEFAULT_PERMISSIONS.chat, ...loadedPermissions.chat },
-				features: { ...DEFAULT_PERMISSIONS.features, ...loadedPermissions.features },
-				settings: { ...DEFAULT_PERMISSIONS.settings, ...loadedPermissions.settings }
-			};
+			permissions = fillPermissions(loadedPermissions, true);
 			data = structuredClone(group?.data ?? {});
 
 			userCount = group?.member_count ?? 0;
@@ -279,11 +271,11 @@
 										}}
 									/>
 								{:else if selectedTab == 'permissions'}
-									<Permissions bind:permissions {defaultPermissions} />
-								{:else if selectedTab == 'users'}
-									<Users bind:userCount groupId={group?.id} {onMemberChange} />
-								{:else if selectedTab == 'preview'}
-									<GroupPreviewPanel groupId={group?.id} />
+									<GroupPermissions bind:permissions {defaultPermissions} />
+								{:else if selectedTab == 'users' && group}
+									<Users bind:userCount groupId={group.id} {onMemberChange} />
+								{:else if selectedTab == 'preview' && group}
+									<GroupPreviewPanel groupId={group.id} />
 								{/if}
 							</div>
 

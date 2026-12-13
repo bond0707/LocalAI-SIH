@@ -3,6 +3,12 @@ import { getChatList, getPinnedChatList } from '$lib/apis/chats';
 
 type ChatListItem = {
 	id: string;
+	time_range?: string;
+	title?: string;
+	updated_at?: number;
+	last_read_at?: number;
+	active?: boolean;
+	folder_id?: string | null;
 	[key: string]: unknown;
 };
 

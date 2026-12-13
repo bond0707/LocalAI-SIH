@@ -1,6 +1,7 @@
 from typing import Any
 
 from open_webui.config import DEFAULT_USER_PERMISSIONS
+from open_webui.local_policy import OFFLINE_DENIED_PERMISSIONS, offline_permissions
 from open_webui.models.access_grants import (
     has_anyone_read_access_grant,
     has_public_read_access_grant,
@@ -11,98 +12,36 @@ from open_webui.models.access_grants import (
 )
 from open_webui.models.groups import Groups
 from open_webui.models.users import UserModel
-from open_webui.utils.json_codec import JSONCodec
 from sqlalchemy.ext.asyncio import AsyncSession
-
-
-def fill_missing_permissions(permissions: dict[str, Any], default_permissions: dict[str, Any]) -> dict[str, Any]:
-    """
-    Recursively fills in missing properties in the permissions dictionary
-    using the default permissions as a template.
-    """
-    for key, value in default_permissions.items():
-        if key not in permissions:
-            permissions[key] = value
-        elif isinstance(value, dict) and isinstance(permissions[key], dict):  # Both are nested dictionaries
-            permissions[key] = fill_missing_permissions(permissions[key], value)
-
-    return permissions
 
 
 async def get_permissions(
     user_id: str,
-    default_permissions: dict[str, Any],
+    default_permissions: dict[str, Any] | None,
     db: AsyncSession | None = None,
 ) -> dict[str, Any]:
-    """
-    Get all permissions for a user by combining the permissions of all groups the user is a member of.
-    If a permission is defined in multiple groups, the most permissive value is used (True > False).
-    Permissions are nested in a dict with the permission key as the key and a boolean as the value.
-    """
-
-    def combine_permissions(permissions: dict[str, Any], group_permissions: dict[str, Any]) -> dict[str, Any]:
-        """Combine permissions from multiple groups by taking the most permissive value."""
-        for key, value in group_permissions.items():
-            if isinstance(value, dict):
-                if key not in permissions:
-                    permissions[key] = {}
-                permissions[key] = combine_permissions(permissions[key], value)
-            else:
-                if key not in permissions:
-                    permissions[key] = value
-                else:
-                    permissions[key] = permissions[key] or value  # Use the most permissive value (True > False)
-        return permissions
-
-    user_groups = await Groups.get_groups_by_member_id(user_id, db=db)
-
-    # Deep copy default permissions to avoid modifying the original dict
-    permissions = JSONCodec.loads(JSONCodec.dumps(default_permissions))
-
-    # Combine permissions from all user groups
-    for group in user_groups:
-        permissions = combine_permissions(permissions, group.permissions or {})
-
-    # Ensure all fields from default_permissions are present and filled in
-    permissions = fill_missing_permissions(permissions, default_permissions)
-
+    """Groups add explicit grants to a fresh copy of the server's known flags."""
+    permissions = offline_permissions(default_permissions, defaults=DEFAULT_USER_PERMISSIONS)
+    for group in await Groups.get_groups_by_member_id(user_id, db=db):
+        for section, grants in offline_permissions(group.permissions).items():
+            for flag, allowed in grants.items():
+                if allowed and flag in permissions.get(section, {}):
+                    permissions[section][flag] = True
     return permissions
 
 
 async def has_permission(
     user_id: str,
     permission_key: str,
-    default_permissions: dict[str, Any] = {},
+    default_permissions: dict[str, Any] | None = None,
     db: AsyncSession | None = None,
 ) -> bool:
-    """
-    Check if a user has a specific permission by checking the group permissions
-    and fall back to default permissions if not found in any group.
-
-    Permission keys can be hierarchical and separated by dots ('.').
-    """
-
-    def get_permission(permissions: dict[str, Any], keys: list[str]) -> bool:
-        """Traverse permissions dict using a list of keys (from dot-split permission_key)."""
-        for key in keys:
-            if key not in permissions:
-                return False  # If any part of the hierarchy is missing, deny access
-            permissions = permissions[key]  # Traverse one level deeper
-
-        return bool(permissions)  # Return the boolean at the final level
-
-    permission_hierarchy = permission_key.split('.')
-
-    # Retrieve user group permissions
-    user_groups = await Groups.get_groups_by_member_id(user_id, db=db)
-
-    for group in user_groups:
-        if get_permission(group.permissions or {}, permission_hierarchy):
-            return True
-
-    # Check default permissions afterward if the group permissions don't allow it
-    default_permissions = fill_missing_permissions(default_permissions, DEFAULT_USER_PERMISSIONS)
-    return get_permission(default_permissions, permission_hierarchy)
+    """Use the same decision for an individual check as for the session response."""
+    section, _, flag = permission_key.partition('.')
+    if permission_key in OFFLINE_DENIED_PERMISSIONS or flag not in DEFAULT_USER_PERMISSIONS.get(section, {}):
+        return False
+    permissions = await get_permissions(user_id, default_permissions, db=db)
+    return permissions[section][flag]
 
 
 async def has_access(

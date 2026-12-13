@@ -504,6 +504,44 @@ def test_documents(admin, member):
     print('PASS scanned PDF indexed, shared read-only knowledge, revocation and file isolation')
 
 
+def test_permissions(admin, member):
+    path = '/api/v1/users/default/permissions'
+    defaults = expect(admin.get(path))
+    defaults['features'].update(web_search=True, direct_tool_servers=True, code_interpreter=False)
+    defaults['chat']['web_upload'] = True
+    saved = expect(admin.post(path, json=defaults))
+    assert not saved['features']['web_search'] and not saved['chat']['web_upload']
+    assert not expect(admin.get(path))['features']['direct_tool_servers']
+    assert not expect(member.get('/api/v1/users/permissions'))['features']['code_interpreter']
+    group = {
+        'name': 'Local operators',
+        'description': 'Test permissions',
+        'permissions': {
+            'features': {'api_keys': True, 'code_interpreter': True, 'web_search': True},
+            'chat': {'file_upload': True, 'stt': True},
+        },
+    }
+    assert member.post('/api/v1/groups/create', json=group).status_code in {401, 403}
+    created = expect(admin.post('/api/v1/groups/create', json=group))
+    assert not created['permissions']['chat']['stt']
+    route = '/api/v1/groups/id/' + created['id']
+    uid = expect(member.get('/api/v1/auths/'))['id']
+    expect(admin.post(route + '/users/add', json={'user_ids': [uid]}))
+    for url in ('/api/v1/auths/', '/api/v1/users/permissions'):
+        response = expect(member.get(url))
+        flags = response.get('permissions', response)
+        assert not any(flags['features'][key] for key in ('api_keys', 'direct_tool_servers', 'web_search'))
+        assert not flags['chat']['stt'] and not flags['chat']['web_upload']
+        assert flags['features']['code_interpreter'] and flags['chat']['file_upload']
+    group['permissions']['features']['code_interpreter'] = False
+    changed = expect(admin.post(route + '/update', json=group))
+    assert not changed['permissions']['features']['api_keys']
+    assert not expect(member.get('/api/v1/users/permissions'))['features']['code_interpreter']
+    saved['features']['code_interpreter'] = True
+    expect(admin.post(path, json=saved))
+    print('PASS saved and effective group permissions, local grants and revocation')
+
+
 def test_api(base, vision=None):
     def client():
         return httpx.Client(base_url=base, timeout=180, trust_env=False, follow_redirects=False)
@@ -553,6 +591,7 @@ def test_api(base, vision=None):
             expect(admin.get(path), 403)
         print('PASS first-admin bootstrap, closed signup, authenticated users, origin and API restrictions')
 
+        test_permissions(admin, member)
         models = expect(admin.get('/api/models'))['data']
         ids = [m['id'] for m in models]
         assert CHAT in ids and 'local-auto' in ids and not any('embed' in name for name in ids), ids

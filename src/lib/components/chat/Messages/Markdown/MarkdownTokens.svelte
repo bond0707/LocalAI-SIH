@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { decode } from 'html-entities';
 	import { onMount, getContext } from 'svelte';
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
+	const i18n = getContext('i18n');
 
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;

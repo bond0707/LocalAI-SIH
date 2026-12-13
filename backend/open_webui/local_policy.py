@@ -290,6 +290,56 @@ def fixed_settings() -> dict:
     }
 
 
+# These routes have no offline implementation. Neither saved defaults nor a
+# more permissive group can reactivate them.
+OFFLINE_DENIED_PERMISSIONS = frozenset(
+    {
+        'workspace.tools',
+        'workspace.tools_import',
+        'workspace.tools_export',
+        'sharing.tools',
+        'sharing.public_tools',
+        'sharing.public_chats',
+        'sharing.open_chats',
+        'sharing.public_channels',
+        'chat.valves',
+        'chat.web_upload',
+        'chat.share',
+        'chat.stt',
+        'chat.tts',
+        'chat.call',
+        'chat.rate_response',
+        'features.api_keys',
+        'features.channels',
+        'features.direct_tool_servers',
+        'features.web_search',
+        'features.image_generation',
+        'features.automations',
+        'features.webhooks',
+    }
+)
+
+
+def offline_permissions(permissions: dict | None, *, defaults: dict | None = None) -> dict:
+    """Copy two levels of boolean flags. Only site defaults fill missing entries."""
+    source = permissions if isinstance(permissions, dict) else {}
+    schema = defaults if defaults is not None else source
+    result = {}
+    for section, flags in schema.items():
+        if section not in {'workspace', 'sharing', 'access_grants', 'chat', 'features', 'settings'} or not isinstance(
+            flags, dict
+        ):
+            continue
+        values = source.get(section, {})
+        if not isinstance(values, dict):
+            values = {}
+        result[section] = {
+            flag: values.get(flag, default) is True and f'{section}.{flag}' not in OFFLINE_DENIED_PERMISSIONS
+            for flag, default in flags.items()
+        }
+    return result
+
+
 def offline_preferences(settings: dict) -> dict:
     """Drop credentials and connection settings from browser preferences."""
     cleaned = {

@@ -61,3 +61,10 @@ This record covers the application, deployment, tests and documentation changed 
 - Local embedding batches yield the model queue between batches. Index timeouts now cancel pending work. The server caps retrieval query sizes and uses canonical file records for knowledge ingestion. A denied collection write leaves the source file hash and status untouched.
 - Removed unsupported media conversion branches and restricted the transcript exporter to bounded work outside the request loop. Exported PDFs treat markup as text. Added upload, re-indexing and read-only sharing tests, including revocation.
 - Rewrote [troubleshooting](TROUBLESHOOTING.md) and the [SIH acceptance checklist](sih_docs/task.md) for the local services, test evidence and remaining site checks. The former sample service credentials should be retired wherever used.
+
+## Group permissions and interface fixes
+
+- Applied the same offline policy to group creation, edits, saved defaults, sessions and individual access checks. Older flags cannot turn on disabled online services. New and partial groups start with just their explicit grants. Site defaults are inherited, and resetting a group clears its extra grants.
+- Removed unavailable permission switches and a permissions debug log. Replaced shared mutable permission objects with typed copies. Guarded member and preview panels until a group exists.
+- Typed the translation store at the Svelte context boundary and removed redundant local declarations in account and Markdown components. Corrected chat list fields, missing date handling, banner identifiers and collapsible titles.
+- Added browser-side permission tests and a live administrator and member test for persistence, grant, revocation and disabled services. `make check` passed 76 Python tests and 12 frontend tests. The live API run passed. `npm run check` reported 4,797 errors and 196 warnings, down from 7,816 errors and 200 warnings on the original checkout. The remaining inherited diagnostics still need work.

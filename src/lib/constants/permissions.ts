@@ -38,23 +38,23 @@ export const DEFAULT_PERMISSIONS = {
 	},
 	chat: {
 		controls: true,
-		valves: true,
+		valves: false,
 		system_prompt: true,
 		params: true,
 		file_upload: true,
-		web_upload: true,
+		web_upload: false,
 		delete: true,
 		delete_message: true,
 		continue_response: true,
 		regenerate_response: true,
-		rate_response: true,
+		rate_response: false,
 		edit: true,
-		share: true,
+		share: false,
 		export: true,
 		import: true,
-		stt: true,
-		tts: true,
-		call: true,
+		stt: false,
+		tts: false,
+		call: false,
 		multiple_models: true,
 		temporary: true,
 		temporary_enforced: false
@@ -62,11 +62,11 @@ export const DEFAULT_PERMISSIONS = {
 	features: {
 		api_keys: false,
 		notes: true,
-		channels: true,
+		channels: false,
 		folders: true,
 		direct_tool_servers: false,
-		web_search: true,
-		image_generation: true,
+		web_search: false,
+		image_generation: false,
 		code_interpreter: true,
 		memories: true,
 		automations: false,
@@ -77,3 +77,38 @@ export const DEFAULT_PERMISSIONS = {
 		interface: true
 	}
 } as const;
+
+export type Permissions = {
+	-readonly [Section in keyof typeof DEFAULT_PERMISSIONS]: {
+		-readonly [Flag in keyof (typeof DEFAULT_PERMISSIONS)[Section]]: boolean;
+	};
+};
+
+export type PermissionOverrides = {
+	[Section in keyof Permissions]?: Partial<Permissions[Section]>;
+};
+
+export function fillPermissions(
+	input: PermissionOverrides | null = {},
+	group = false
+): Permissions {
+	// A missing group flag inherits site policy. Do not persist site defaults as new grants.
+	function section<K extends keyof Permissions>(key: K): Permissions[K] {
+		const flags = DEFAULT_PERMISSIONS[key];
+		const overrides: Record<string, unknown> = input?.[key] ?? {};
+		return Object.fromEntries(
+			Object.entries(flags).map(([name, initial]) => [
+				name,
+				typeof overrides[name] === 'boolean' ? overrides[name] : !group && initial
+			])
+		) as Permissions[K];
+	}
+	return {
+		workspace: section('workspace'),
+		sharing: section('sharing'),
+		access_grants: section('access_grants'),
+		chat: section('chat'),
+		features: section('features'),
+		settings: section('settings')
+	};
+}

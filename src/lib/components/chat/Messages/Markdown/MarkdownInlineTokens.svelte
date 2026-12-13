@@ -6,7 +6,7 @@
 	import { getContext } from 'svelte';
 	import { goto } from '$app/navigation';
 
-	const i18n = getContext<typeof import('$lib/i18n').default>('i18n');
+	const i18n = getContext('i18n');
 
 	import { localLink } from '$lib/utils/localLink';
 	import { WEBUI_BASE_URL } from '$lib/constants';

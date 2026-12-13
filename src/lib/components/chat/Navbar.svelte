@@ -55,7 +55,7 @@
 	export let deleteChatHandler: (id: string) => void;
 	export let moveChatHandler: (id: string, folderId: string) => void;
 
-	let closedBannerIds = [];
+	let closedBannerIds: string[] = [];
 
 	const getDismissedBannerIds = (): string[] => {
 		try {
@@ -270,6 +270,8 @@
 							banner={{
 								type: 'info',
 								title: 'Trial License',
+								id: 'trial-license',
+								timestamp: 0,
 								content: $i18n.t(
 									'You are currently using a trial license. Please contact support to upgrade your license.'
 								)
@@ -282,6 +284,8 @@
 							banner={{
 								type: 'error',
 								title: 'License Error',
+								id: 'license-error',
+								timestamp: 0,
 								content: $i18n.t(
 									'Exceeded the number of seats in your license. Please contact support to increase the number of seats.'
 								)

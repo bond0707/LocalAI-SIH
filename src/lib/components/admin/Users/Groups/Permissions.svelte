@@ -1,37 +1,18 @@
 <script lang="ts">
-	import { getContext, onMount } from 'svelte';
+	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
 	import Switch from '$lib/components/common/Switch.svelte';
 	import Tooltip from '$lib/components/common/Tooltip.svelte';
 
-	import { DEFAULT_PERMISSIONS } from '$lib/constants/permissions';
-	import { config } from '$lib/stores';
+	import {
+		fillPermissions,
+		type Permissions,
+		type PermissionOverrides
+	} from '$lib/constants/permissions';
 
-	export let permissions = {};
-	export let defaultPermissions = {};
-
-	// Reactive statement to ensure all fields are present in `permissions`
-	$: {
-		permissions = fillMissingProperties(permissions, DEFAULT_PERMISSIONS);
-	}
-
-	function fillMissingProperties(obj: any, defaults: any) {
-		return {
-			...defaults,
-			...obj,
-			workspace: { ...defaults.workspace, ...obj.workspace },
-			sharing: { ...defaults.sharing, ...obj.sharing },
-			access_grants: { ...defaults.access_grants, ...obj.access_grants },
-			chat: { ...defaults.chat, ...obj.chat },
-			features: { ...defaults.features, ...obj.features },
-			settings: { ...defaults.settings, ...obj.settings }
-		};
-	}
-
-	onMount(() => {
-		permissions = fillMissingProperties(permissions, DEFAULT_PERMISSIONS);
-	});
+	export let permissions: Permissions = fillPermissions();
+	export let defaultPermissions: PermissionOverrides = {};
 </script>
 
 <div class="space-y-2">
@@ -137,52 +118,6 @@
 				</div>
 			{/if}
 		</div>
-
-		{#if $config?.features?.enable_plugins}
-			<div class="flex flex-col w-full">
-				<Tooltip
-					className="flex w-full justify-between my-1"
-					content={$i18n.t(
-						'Warning: Enabling this will allow users to upload arbitrary code on the server.'
-					)}
-					placement="top-start"
-				>
-					<div class=" self-center text-xs font-normal">
-						{$i18n.t('Tools Access')}
-					</div>
-					<Switch bind:state={permissions.workspace.tools} ariaLabel={$i18n.t('Tools Access')} />
-				</Tooltip>
-
-				{#if permissions.workspace.tools}
-					<div class="ml-2 flex flex-col gap-2 pt-0.5 pb-1">
-						<div class="flex w-full justify-between">
-							<div class="self-center text-xs">
-								{$i18n.t('Import Tools')}
-							</div>
-							<Switch
-								bind:state={permissions.workspace.tools_import}
-								ariaLabel={$i18n.t('Import Tools')}
-							/>
-						</div>
-						<div class="flex w-full justify-between">
-							<div class="self-center text-xs">
-								{$i18n.t('Export Tools')}
-							</div>
-							<Switch
-								bind:state={permissions.workspace.tools_export}
-								ariaLabel={$i18n.t('Export Tools')}
-							/>
-						</div>
-					</div>
-				{:else if defaultPermissions?.workspace?.tools}
-					<div class="pb-0.5">
-						<div class="text-xs text-gray-500">
-							{$i18n.t('This is a default user permission and will remain enabled.')}
-						</div>
-					</div>
-				{/if}
-			</div>
-		{/if}
 
 		<div class="flex flex-col w-full">
 			<Tooltip
@@ -351,43 +286,6 @@
 		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Tools Sharing')}
-				</div>
-				<Switch bind:state={permissions.sharing.tools} ariaLabel={$i18n.t('Tools Sharing')} />
-			</div>
-			{#if defaultPermissions?.sharing?.tools && !permissions.sharing.tools}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		{#if permissions.sharing.tools}
-			<div class="flex flex-col w-full">
-				<div class="flex w-full justify-between my-1">
-					<div class=" self-center text-xs font-normal">
-						{$i18n.t('Tools Public Sharing')}
-					</div>
-					<Switch
-						bind:state={permissions.sharing.public_tools}
-						ariaLabel={$i18n.t('Tools Public Sharing')}
-					/>
-				</div>
-				{#if defaultPermissions?.sharing?.public_tools && !permissions.sharing.public_tools}
-					<div>
-						<div class="text-xs text-gray-500">
-							{$i18n.t('This is a default user permission and will remain enabled.')}
-						</div>
-					</div>
-				{/if}
-			</div>
-		{/if}
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
 					{$i18n.t('Skills Sharing')}
 				</div>
 				<Switch bind:state={permissions.sharing.skills} ariaLabel={$i18n.t('Skills Sharing')} />
@@ -474,46 +372,6 @@
 				</div>
 			{/if}
 		</div>
-
-		{#if permissions.chat.share}
-			<div class="flex flex-col w-full">
-				<div class="flex w-full justify-between my-1">
-					<div class=" self-center text-xs font-normal">
-						{$i18n.t('Chats Public Sharing')}
-					</div>
-					<Switch
-						bind:state={permissions.sharing.public_chats}
-						ariaLabel={$i18n.t('Chats Public Sharing')}
-					/>
-				</div>
-				{#if defaultPermissions?.sharing?.public_chats && !permissions.sharing.public_chats}
-					<div>
-						<div class="text-xs text-gray-500">
-							{$i18n.t('This is a default user permission and will remain enabled.')}
-						</div>
-					</div>
-				{/if}
-			</div>
-
-			<div class="flex flex-col w-full">
-				<div class="flex w-full justify-between my-1">
-					<div class=" self-center text-xs font-normal">
-						{$i18n.t('Chats Open Sharing')}
-					</div>
-					<Switch
-						bind:state={permissions.sharing.open_chats}
-						ariaLabel={$i18n.t('Chats Open Sharing')}
-					/>
-				</div>
-				{#if defaultPermissions?.sharing?.open_chats && !permissions.sharing.open_chats}
-					<div>
-						<div class="text-xs text-gray-500">
-							{$i18n.t('This is a default user permission and will remain enabled.')}
-						</div>
-					</div>
-				{/if}
-			</div>
-		{/if}
 
 		{#if permissions.features.calendar}
 			<div class="flex flex-col w-full">
@@ -608,22 +466,6 @@
 		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Web Upload')}
-				</div>
-				<Switch bind:state={permissions.chat.web_upload} ariaLabel={$i18n.t('Allow Web Upload')} />
-			</div>
-			{#if defaultPermissions?.chat?.web_upload && !permissions.chat.web_upload}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
 					{$i18n.t('Allow Chat Controls')}
 				</div>
 				<Switch bind:state={permissions.chat.controls} ariaLabel={$i18n.t('Allow Chat Controls')} />
@@ -638,22 +480,6 @@
 		</div>
 
 		{#if permissions.chat.controls}
-			<div class="flex flex-col w-full">
-				<div class="flex w-full justify-between my-1">
-					<div class=" self-center text-xs font-normal">
-						{$i18n.t('Allow Chat Valves')}
-					</div>
-					<Switch bind:state={permissions.chat.valves} ariaLabel={$i18n.t('Allow Chat Valves')} />
-				</div>
-				{#if defaultPermissions?.chat?.valves && !permissions.chat.valves}
-					<div>
-						<div class="text-xs text-gray-500">
-							{$i18n.t('This is a default user permission and will remain enabled.')}
-						</div>
-					</div>
-				{/if}
-			</div>
-
 			<div class="flex flex-col w-full">
 				<div class="flex w-full justify-between my-1">
 					<div class=" self-center text-xs font-normal">
@@ -782,41 +608,6 @@
 		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Rate Response')}
-				</div>
-				<Switch
-					bind:state={permissions.chat.rate_response}
-					ariaLabel={$i18n.t('Allow Rate Response')}
-				/>
-			</div>
-			{#if defaultPermissions?.chat?.rate_response && !permissions.chat.rate_response}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Chat Share')}
-				</div>
-				<Switch bind:state={permissions.chat.share} ariaLabel={$i18n.t('Allow Chat Share')} />
-			</div>
-			{#if defaultPermissions?.chat?.share && !permissions.chat.share}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
 					{$i18n.t('Allow Chat Export')}
 				</div>
 				<Switch bind:state={permissions.chat.export} ariaLabel={$i18n.t('Allow Chat Export')} />
@@ -838,54 +629,6 @@
 				<Switch bind:state={permissions.chat['import']} ariaLabel={$i18n.t('Allow Chat Import')} />
 			</div>
 			{#if defaultPermissions?.chat?.import && !permissions.chat['import']}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Speech to Text')}
-				</div>
-				<Switch bind:state={permissions.chat.stt} ariaLabel={$i18n.t('Allow Speech to Text')} />
-			</div>
-			{#if defaultPermissions?.chat?.stt && !permissions.chat.stt}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Text to Speech')}
-				</div>
-				<Switch bind:state={permissions.chat.tts} ariaLabel={$i18n.t('Allow Text to Speech')} />
-			</div>
-			{#if defaultPermissions?.chat?.tts && !permissions.chat.tts}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Allow Call')}
-				</div>
-				<Switch bind:state={permissions.chat.call} ariaLabel={$i18n.t('Allow Call')} />
-			</div>
-			{#if defaultPermissions?.chat?.call && !permissions.chat.call}
 				<div>
 					<div class="text-xs text-gray-500">
 						{$i18n.t('This is a default user permission and will remain enabled.')}
@@ -962,22 +705,6 @@
 		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-normal">
-					{$i18n.t('API Keys')}
-				</div>
-				<Switch bind:state={permissions.features.api_keys} ariaLabel={$i18n.t('API Keys')} />
-			</div>
-			{#if defaultPermissions?.features?.api_keys && !permissions.features.api_keys}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
 					{$i18n.t('Notes')}
 				</div>
 				<Switch bind:state={permissions.features.notes} ariaLabel={$i18n.t('Notes')} />
@@ -994,81 +721,11 @@
 		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Channels')}
-				</div>
-				<Switch bind:state={permissions.features.channels} ariaLabel={$i18n.t('Channels')} />
-			</div>
-			{#if defaultPermissions?.features?.channels && !permissions.features.channels}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
 					{$i18n.t('Folders')}
 				</div>
 				<Switch bind:state={permissions.features.folders} ariaLabel={$i18n.t('Folders')} />
 			</div>
 			{#if defaultPermissions?.features?.folders && !permissions.features.folders}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Direct Tool Servers')}
-				</div>
-				<Switch
-					bind:state={permissions.features.direct_tool_servers}
-					ariaLabel={$i18n.t('Direct Tool Servers')}
-				/>
-			</div>
-			{#if defaultPermissions?.features?.direct_tool_servers && !permissions.features.direct_tool_servers}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Web Search')}
-				</div>
-				<Switch bind:state={permissions.features.web_search} ariaLabel={$i18n.t('Web Search')} />
-			</div>
-			{#if defaultPermissions?.features?.web_search && !permissions.features.web_search}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Image Generation')}
-				</div>
-				<Switch
-					bind:state={permissions.features.image_generation}
-					ariaLabel={$i18n.t('Image Generation')}
-				/>
-			</div>
-			{#if defaultPermissions?.features?.image_generation && !permissions.features.image_generation}
 				<div>
 					<div class="text-xs text-gray-500">
 						{$i18n.t('This is a default user permission and will remain enabled.')}
@@ -1113,28 +770,6 @@
 		</div>
 
 		<div class="flex flex-col w-full">
-			<Tooltip
-				className="flex w-full justify-between my-1"
-				content={$i18n.t(
-					'Warning: Enabling this will allow users to run scheduled prompts automatically.'
-				)}
-				placement="top-start"
-			>
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('Automations')}
-				</div>
-				<Switch bind:state={permissions.features.automations} ariaLabel={$i18n.t('Automations')} />
-			</Tooltip>
-			{#if defaultPermissions?.features?.automations && !permissions.features.automations}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
 			<div class="flex w-full justify-between my-1">
 				<div class=" self-center text-xs font-normal">
 					{$i18n.t('Calendar')}
@@ -1142,22 +777,6 @@
 				<Switch bind:state={permissions.features.calendar} ariaLabel={$i18n.t('Calendar')} />
 			</div>
 			{#if defaultPermissions?.features?.calendar && !permissions.features.calendar}
-				<div>
-					<div class="text-xs text-gray-500">
-						{$i18n.t('This is a default user permission and will remain enabled.')}
-					</div>
-				</div>
-			{/if}
-		</div>
-
-		<div class="flex flex-col w-full">
-			<div class="flex w-full justify-between my-1">
-				<div class=" self-center text-xs font-normal">
-					{$i18n.t('User Webhooks')}
-				</div>
-				<Switch bind:state={permissions.features.webhooks} ariaLabel={$i18n.t('User Webhooks')} />
-			</div>
-			{#if defaultPermissions?.features?.webhooks && !permissions.features.webhooks}
 				<div>
 					<div class="text-xs text-gray-500">
 						{$i18n.t('This is a default user permission and will remain enabled.')}

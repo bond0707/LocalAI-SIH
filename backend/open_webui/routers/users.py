@@ -10,6 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from open_webui.config import DEFAULT_USER_PERMISSIONS
 from open_webui.constants import ERROR_MESSAGES
 from open_webui.events import EVENTS, publish_event
 from open_webui.env import ENABLE_PROFILE_IMAGE_URL_FORWARDING, PROFILE_IMAGE_ALLOWED_MIME_TYPES, STATIC_DIR
@@ -20,7 +21,7 @@ from open_webui.models.chat_messages import ChatMessages
 from open_webui.models.chats import Chats
 from open_webui.models.groups import Groups
 from open_webui.models.oauth_sessions import OAuthSessions
-from open_webui.local_policy import offline_preferences
+from open_webui.local_policy import offline_permissions, offline_preferences
 from open_webui.models.users import (
     UserGroupIdsListResponse,
     UserGroupIdsModel,
@@ -428,20 +429,12 @@ def _calculate_streaks(heatmap: list[dict]) -> dict[str, int]:
 
 @router.get('/default/permissions', response_model=UserPermissions)
 async def get_default_user_permissions(request: Request, user=Depends(get_admin_user)):
-    user_permissions = await Config.get('user.permissions')
-    return {
-        'workspace': WorkspacePermissions(**user_permissions.get('workspace', {})),
-        'sharing': SharingPermissions(**user_permissions.get('sharing', {})),
-        'access_grants': AccessGrantsPermissions(**user_permissions.get('access_grants', {})),
-        'chat': ChatPermissions(**user_permissions.get('chat', {})),
-        'features': FeaturesPermissions(**user_permissions.get('features', {})),
-        'settings': SettingsPermissions(**user_permissions.get('settings', {})),
-    }
+    return offline_permissions(await Config.get('user.permissions'), defaults=DEFAULT_USER_PERMISSIONS)
 
 
 @router.post('/default/permissions')
 async def update_default_user_permissions(request: Request, form_data: UserPermissions, user=Depends(get_admin_user)):
-    user_permissions = form_data.model_dump(by_alias=True)
+    user_permissions = offline_permissions(form_data.model_dump(by_alias=True))
     await Config.upsert({'user.permissions': user_permissions})
     await publish_event(
         request,
@@ -455,16 +448,7 @@ async def update_default_user_permissions(request: Request, form_data: UserPermi
 
 @router.get('/default/permissions/defaults', response_model=UserPermissions)
 async def get_default_user_permissions_defaults(user=Depends(get_admin_user)):
-    from open_webui.config import DEFAULT_USER_PERMISSIONS
-
-    return {
-        'workspace': WorkspacePermissions(**DEFAULT_USER_PERMISSIONS.get('workspace', {})),
-        'sharing': SharingPermissions(**DEFAULT_USER_PERMISSIONS.get('sharing', {})),
-        'access_grants': AccessGrantsPermissions(**DEFAULT_USER_PERMISSIONS.get('access_grants', {})),
-        'chat': ChatPermissions(**DEFAULT_USER_PERMISSIONS.get('chat', {})),
-        'features': FeaturesPermissions(**DEFAULT_USER_PERMISSIONS.get('features', {})),
-        'settings': SettingsPermissions(**DEFAULT_USER_PERMISSIONS.get('settings', {})),
-    }
+    return offline_permissions(DEFAULT_USER_PERMISSIONS)
 
 
 ############################

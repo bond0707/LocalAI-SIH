@@ -20,6 +20,7 @@ from open_webui.local_policy import (
     configure_environment,
     fixed_settings,
     local_ollama_url,
+    offline_permissions,
     signing_key,
     site_origin,
 )
@@ -39,6 +40,22 @@ def scope(host='127.0.0.1:8080', peer='127.0.0.1', scheme='http', origin=None, e
 
 
 class TestPolicy(unittest.TestCase):
+    def test_offline_permissions(self):
+        defaults = {'chat': {'file_upload': True, 'web_upload': True}, 'features': {'web_search': True, 'notes': False}}
+        saved = {'features': {'web_search': True, 'notes': True, 'other': True}, 'chat': {'web_upload': True}}
+        effective = offline_permissions(saved, defaults=defaults)
+        self.assertEqual(
+            effective,
+            {
+                'chat': {'file_upload': True, 'web_upload': False},
+                'features': {'notes': True, 'web_search': False},
+            },
+        )
+        self.assertTrue(saved['chat']['web_upload'])
+        self.assertTrue(defaults['features']['web_search'])
+        self.assertEqual(offline_permissions({'invalid': [], 'chat': {'delete': 'false'}}), {'chat': {'delete': False}})
+        self.assertEqual(offline_permissions(None), {})
+
     def test_host_boundaries(self):
         self.assertEqual(trusted_origin(scope(), ''), 'http://127.0.0.1:8080')
         self.assertIsNone(trusted_origin(scope(host='public.invalid'), ''))
