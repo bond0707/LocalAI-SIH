@@ -10,10 +10,9 @@ import httpx
 from fastapi import HTTPException
 
 from open_webui.local_policy import local_ollama_url
-from open_webui.warm_auto_router import CATEGORY_CODING, CATEGORY_REASONING, Pipe
+from open_webui.warm_auto_router import CATEGORY_CODING, CATEGORY_REASONING, CATEGORY_VISION, Pipe
 
 AUTO_ID = 'local-auto'
-VISION = 'Vision'
 _classifier = Pipe()
 
 
@@ -269,28 +268,20 @@ def task_type(data):
     user_message = data.get('user_message') or data.get('parent_message') or {}
     messages = data.get('messages') or []
     latest = user_message or next((m for m in reversed(messages) if m.get('role') == 'user'), {})
-    for msg in [*messages, user_message, data]:
-        if msg.get('images') or any(f.get('type') == 'image' for f in msg.get('files') or []):
-            return VISION
-        content = msg.get('content')
-        if isinstance(content, list) and any(
-            part.get('type') in {'image', 'image_url', 'input_image'} for part in content
-        ):
-            return VISION
     prompt = latest.get('content', '')
     if isinstance(prompt, list):
-        prompt = '\n'.join(p.get('text', '') for p in prompt if p.get('type') == 'text')
-    return _classifier.classify_intent(str(prompt)[:16000])
+        prompt = '\n'.join(str(p.get('text', '')) for p in prompt if isinstance(p, dict) and p.get('type') == 'text')
+    return _classifier.classify_intent(str(prompt)[:16000], messages=[*messages, user_message, data])
 
 
 def choose(models, data):
     """Select only visible, installed base models. Prefer warm weights within a task."""
     kind = task_type(data)
     candidates = [m for m in models if m.get('ollama') and not m.get('preset')]
-    if kind == VISION:
+    if kind == CATEGORY_VISION:
         candidates = [m for m in candidates if 'vision' in m['ollama']['capabilities']]
     if not candidates:
-        if kind == VISION:
+        if kind == CATEGORY_VISION:
             raise HTTPException(400, 'No shared vision model is available. Use Scan text for documents.')
         raise HTTPException(404, 'Ask the administrator to share a local chat model.')
 
@@ -305,7 +296,7 @@ def choose(models, data):
         elif kind == CATEGORY_REASONING:
             preferred = reasoning
         else:
-            preferred = kind == VISION or not coding
+            preferred = kind == CATEGORY_VISION or not coding
         return (not preferred, not m.get('loaded'), m['ollama']['size'], name)
 
     selected = min(candidates, key=rank)
