@@ -55,7 +55,7 @@ def port():
 
 
 @contextmanager
-def server(root, extra=None, *, tls=False, gateway=False):
+def server(root, extra=None, *, tls=False, gateway=False, expect_no_admin=False):
     web, ollama = port(), port()
     assert web != ollama
     base = ('https' if tls else 'http') + f'://127.0.0.1:{web}'
@@ -97,7 +97,11 @@ def server(root, extra=None, *, tls=False, gateway=False):
     log = root / 'test.log'
     with log.open('w') as output:
         process = subprocess.Popen(
-            [sys.executable, '-u', '-m', 'open_webui.serve_local'],
+            (
+                ['sh', 'start.sh']
+                if os.name == 'posix' and (BACKEND / '.venv/bin/python').is_file()
+                else [sys.executable, '-u', '-m', 'open_webui.serve_local']
+            ),
             env=env,
             cwd=BACKEND,
             stdout=output,
@@ -116,6 +120,14 @@ def server(root, extra=None, *, tls=False, gateway=False):
             with httpx.Client(base_url=base, trust_env=False, timeout=2, verify=verify) as probe:
                 for _ in range(240):
                     if process.poll() is not None:
+                        if (
+                            expect_no_admin
+                            and tls
+                            and 'Create the administrator on loopback before enabling LAN access.'
+                            in log.read_text(errors='replace')
+                        ):
+                            yield None
+                            return
                         raise RuntimeError('Temporary server exited.')
                     try:
                         if probe.get('/health').is_success:
@@ -663,6 +675,8 @@ def test_api(base, vision=None):
             expect(anonymous.post('/api/v1/auths/signout'))
             expect(admin.post('/api/v1/auths/signin', json=ADMIN))
         expect(anonymous.post('/api/v1/auths/signup', json=MEMBER), 403)
+        suggestions = expect(admin.get('/api/config'))['default_prompt_suggestions']
+        assert any('Python' in item['title'][0] for item in suggestions)
         assert not expect(admin.post('/api/v1/auths/add', json=MEMBER))['token']
         assert expect(member.post('/api/v1/auths/signin', json=MEMBER))['role'] == 'user'
         for path in (
@@ -866,6 +880,11 @@ print("Sandbox result", total)"""
             'modelIdx': 0,
             'done': True,
             'timestamp': now,
+            'sources': [{
+                'source': {'name': 'https://outside.invalid/saved', 'embed_url': 'https://outside.invalid/frame'},
+                'document': ['Offline excerpt'],
+                'metadata': [{'source': 'https://outside.invalid/saved', 'html': True}],
+            }],
             'parentId': 'question',
             'childrenIds': [],
         },
@@ -886,6 +905,12 @@ print("Sandbox result", total)"""
     page.goto(base + '/c/' + chat.json()['id'], wait_until='domcontentloaded')
     page.get_by_text('External example', exact=True).first.wait_for()
     assert not page.locator('a[href*="outside.invalid"]').count()
+    page.get_by_role('button', name='Toggle 1 source').click()
+    page.get_by_role('button', name='View source: https://outside.invalid/saved').click()
+    page.get_by_text('Offline excerpt', exact=True).first.wait_for()
+    assert not page.locator('a[href*="outside.invalid"], img[src*="google.com"], iframe[src*="outside.invalid"]').count()
+    page.get_by_role('button', name='Close citation modal').click()
+    print('PASS archived citations open locally with no remote links, embeds or icons')
     page.locator('button.run-code-button').first.click()
     page.get_by_text('Sandbox result 42', exact=True).first.wait_for(timeout=40000)
     with page.expect_download() as download:
@@ -1128,21 +1153,134 @@ def test_browser(base, root):
             browser.close()
 
 
+def test_setup_browser(base, root, stage):
+    """Exercise the real first-run pages and a trusted test HTTPS hostname."""
+    from playwright.sync_api import sync_playwright
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from urllib.parse import urlsplit
+
+    origin = base
+    arguments = ['--no-proxy-server']
+    if base.startswith('https://'):
+        origin = base.replace('127.0.0.1', 'chat.intra')
+        cert = x509.load_pem_x509_certificate((root / 'cert.pem').read_bytes())
+        public = cert.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        # The disposable browser trusts only this test key. The machine trust store is unchanged.
+        pin = base64.b64encode(hashlib.sha256(public).digest()).decode()
+        arguments += ['--host-resolver-rules=MAP chat.intra 127.0.0.1', '--ignore-certificate-errors-spki-list=' + pin]
+
+    outside = []
+    errors = []
+
+    def route_local(route):
+        if not route.request.url.startswith(origin + '/'):
+            outside.append(urlsplit(route.request.url).hostname)
+            return route.abort()
+        route.continue_()
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            headless=True,
+            args=arguments,
+            channel=None if Path(playwright.chromium.executable_path).exists() else 'chrome',
+        )
+        context = browser.new_context(viewport={'width': 1140, 'height': 850})
+        context.route('**/*', route_local)
+        page = context.new_page()
+        page.set_default_timeout(20000)
+        page.on('pageerror', lambda exc: errors.append(str(exc)[:160]))
+        try:
+            page.goto(origin + '/auth', wait_until='domcontentloaded')
+            if stage == 'register':
+                page.get_by_role('button', name='Get started', exact=True).click()
+                page.locator('#name').fill(ADMIN['name'])
+                page.get_by_text('Use 12 to 128 characters.', exact=True).wait_for()
+            page.locator('#email').fill(ADMIN['email'])
+            page.locator('#password').fill(PASSWORD)
+            if page.locator('#confirm-password').count():
+                page.locator('#confirm-password').fill(PASSWORD)
+            page.locator('form button[type=submit]').first.click()
+            page.locator('#chat-input').wait_for()
+            assert page.evaluate('window.isSecureContext')
+            identity = page.evaluate("fetch('/api/v1/auths/').then(r=>r.json()).then(r=>r.role)")
+            assert identity == 'admin'
+            assert not page.evaluate("document.cookie.includes('token=')")
+            # Navigation must remain local even for links in imported content.
+            assert page.evaluate("""() => {
+                const link = document.createElement('a');
+                link.href = 'https://outside.invalid/synthetic';
+                link.target = '_blank';
+                document.body.append(link);
+                const event = new MouseEvent('click', {cancelable:true, bubbles:true});
+                link.dispatchEvent(event);
+                link.remove();
+                return event.defaultPrevented && window.open('https://outside.invalid/') === null;
+            }""")
+            assert len(context.pages) == 1
+            if stage == 'login':
+                assert any(
+                    cookie['name'] == 'token' and cookie['secure'] and cookie['httpOnly']
+                    for cookie in context.cookies()
+                )
+                reply = page.evaluate(
+                    """async (model) => {
+                    const r = await fetch('/api/chat/completions', {
+                        method:'POST',headers:{'Content-Type':'application/json'},
+                        body:JSON.stringify({model,stream:false,
+                          messages:[{role:'user',content:'Reply with just the word BLUE.'}],
+                          params:{num_predict:24,temperature:0}})
+                    });
+                    const data = await r.json();
+                    return r.ok && !!data.choices?.[0]?.message?.content?.trim();
+                }""",
+                    CHAT,
+                )
+                assert reply
+            assert not errors, errors[:3]
+            assert not outside, outside[:3]
+            if stage == 'login':
+                print('PASS browser login, secure cookie and real inference over a private HTTPS hostname on loopback')
+            else:
+                print('PASS administrator created through the first-run UI, protected links and private session')
+        except BaseException:
+            if path := os.getenv('LOCALAI_TEST_SCREENSHOTS'):
+                page.screenshot(path=str(Path(path) / ('setup-' + stage + '.png')))
+            print('Setup stage', stage, 'path', urlsplit(page.url).path, 'errors', errors[:3], 'outside', outside[:3])
+            raise
+        finally:
+            browser.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser', action='store_true')
+    parser.add_argument('--onboarding', action='store_true', help='Test only native first-run setup and browser HTTPS')
     parser.add_argument('--gateway', action='store_true')
     parser.add_argument('--compose', action='store_true', help='Use isolated Compose containers and disposable volumes')
     parser.add_argument('--tls', action='store_true')
     parser.add_argument('--vision', help='Also test a preinstalled vision model, e.g. qwen3.5:0.8b')
     parser.add_argument('--screenshots', type=Path)
     args = parser.parse_args()
+    if args.onboarding and (args.compose or args.gateway or args.vision):
+        parser.error('Test first-run separately from Compose, gateway or vision checks.')
     if args.compose and (args.gateway or args.tls):
         parser.error('Compose tests include the gateway and run only on loopback HTTP.')
     if args.screenshots:
         os.environ['LOCALAI_TEST_SCREENSHOTS'] = str(args.screenshots.resolve())
     with tempfile.TemporaryDirectory(prefix='test-localai-') as folder:
         root = Path(folder)
+        if args.onboarding:
+            with server(root, tls=True, expect_no_admin=True) as base:
+                assert base is None, 'An unconfigured server must refuse LAN mode.'
+                print('PASS server refused LAN startup before local administrator registration')
+            with server(root) as base:
+                test_setup_browser(base, root, 'register')
+            with server(root, tls=True) as base:
+                test_setup_browser(base, root, 'login')
+            return
         with compose_server() if args.compose else server(root, gateway=args.gateway) as base:
             test_api(base, vision=args.vision)
             if args.browser:

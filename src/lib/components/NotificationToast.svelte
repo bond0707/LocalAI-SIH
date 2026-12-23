@@ -1,8 +1,6 @@
 <script lang="ts">
 	import { WEBUI_BASE_URL } from '$lib/constants';
 	import { settings, playingNotificationSound, isLastActiveTab } from '$lib/stores';
-	import DOMPurify from 'dompurify';
-	import { marked } from 'marked';
 
 	import { createEventDispatcher, onMount } from 'svelte';
 	import XMark from '$lib/components/icons/XMark.svelte';
@@ -11,7 +9,7 @@
 
 	export let onClick: Function = () => {};
 	export let title: string = 'HI';
-	export let content: string;
+	export let content = '';
 
 	let startX = 0,
 		startY = 0;
@@ -64,7 +62,7 @@
 	}
 
 	onMount(() => {
-		if (!navigator.userActivation.hasBeenActive) {
+		if (!navigator.userActivation?.hasBeenActive) {
 			return;
 		}
 
@@ -73,10 +71,13 @@
 				playingNotificationSound.set(true);
 
 				const audio = new Audio(`/audio/notification.mp3`);
-				audio.play().finally(() => {
-					// Ensure the global state is reset after the sound finishes
-					playingNotificationSound.set(false);
-				});
+				audio
+					.play()
+					.catch(() => {})
+					.finally(() => {
+						// Ensure the global state is reset after the sound finishes
+						playingNotificationSound.set(false);
+					});
 			}
 		}
 	});
@@ -121,7 +122,7 @@
 		{/if}
 
 		<div class=" line-clamp-2 text-xs self-center dark:text-gray-300 font-normal">
-			{@html DOMPurify.sanitize(marked(DOMPurify.sanitize(content, { ALLOWED_TAGS: [] })))}
+			{content}
 		</div>
 	</div>
 </div>

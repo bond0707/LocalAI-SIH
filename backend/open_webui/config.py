@@ -419,11 +419,11 @@ CODE_INTERPRETER_PYODIDE_PROMPT = """
 - This Python environment runs via Pyodide in the browser. **Do not install packages** — `pip install`, `subprocess`, and `micropip.install()` are not available.
 - If a required library is unavailable, use an alternative approach with available modules. Do not attempt to install anything.
 
-##### Persistent File System
+##### Local files for this run
 
 - User-uploaded files are available at `/mnt/uploads/`. When the user asks you to work with their files, read from this directory.
-- You can also write output files to `/mnt/uploads/` so the user can access and download them from the file browser.
-- The file system persists across code executions within the same session.
+- Write small result files to `/mnt/output/` for the user to download from the result.
+- Each execution starts fresh with copies of selected inputs. Variables and file edits do not persist.
 - Use `import os; os.listdir('/mnt/uploads')` to discover available files."""
 
 
@@ -1601,31 +1601,34 @@ except Exception as e:
 if default_prompt_suggestions == []:
     default_prompt_suggestions = [
         {
-            'title': ['Help me study', 'vocabulary for a college entrance exam'],
-            'content': "Help me study vocabulary: write a sentence for me to fill in the blank, and I'll try to pick the correct option.",
+            'title': ['Review a report', 'list findings and missing evidence'],
+            'content': 'Review my attached report. List findings, supporting passages and missing evidence. '
+            'If the report is missing, ask me to attach it.',
         },
         {
-            'title': ['Give me ideas', "for what to do with my kids' art"],
-            'content': "What are 5 creative things I could do with my kids' art? I don't want to throw them away, but it's also so much clutter.",
+            'title': ['Check a calculation', 'show the steps and units'],
+            'content': 'A pump moves 240 litres in 3 minutes. Calculate the flow rate in litres per second. '
+            'Show the unit conversions and check the result.',
         },
         {
-            'title': ['Tell me a fun fact', 'about the Roman Empire'],
-            'content': 'Tell me a random fun fact about the Roman Empire',
+            'title': ['Prepare a table', 'organize a maintenance log'],
+            'content': 'Create a blank maintenance log as a table with columns for equipment, date, issue, '
+            'action taken, owner and follow-up date. Leave unknown values blank.',
         },
         {
-            'title': ['Show me a code snippet', "of a website's sticky header"],
-            'content': "Show me a code snippet of a website's sticky header in CSS and JavaScript.",
+            'title': ['Write a Python check', 'run it in this browser'],
+            'content': 'Write a short Python code block using only the standard library to calculate the '
+            'mean and median of [18, 25, 23, 31, 22]. Print both results.',
         },
         {
-            'title': [
-                'Explain options trading',
-                "if I'm familiar with buying and selling stocks",
-            ],
-            'content': "Explain options trading in simple terms if I'm familiar with buying and selling stocks.",
+            'title': ['Summarize shift notes', 'highlight open tasks'],
+            'content': 'Ask me to paste or attach my shift notes. Summarize completed work, open tasks, '
+            'owners and deadlines. Mark any information missing from the notes.',
         },
         {
-            'title': ['Overcome procrastination', 'give me tips'],
-            'content': 'Could you start by asking me about instances when I procrastinate the most and then give me some suggestions to overcome it?',
+            'title': ['Compare two documents', 'flag changes and conflicts'],
+            'content': 'Compare the two attached documents. Quote both versions of each change and identify '
+            'any conflicts. Ask for either document that is missing.',
         },
     ]
 

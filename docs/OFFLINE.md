@@ -144,7 +144,9 @@ Stop with `docker compose stop`. The `webui-data` volume holds the database, key
 - The local readers handle text and source files, CSV, TSV, HTML, DOCX, XLSX, XLS, PPTX, ODT, EPUB and MSG. They do not visit links. Convert legacy DOC/PPT, macro-enabled or encrypted files locally before upload. Use static values or recalculate and save spreadsheets before indexing. Hidden sheets are skipped. The readers do not evaluate formulas.
 - Office and ebook archives are limited to 2,000 entries and 20 MiB expanded, with a tighter limit for highly compressed packages. Use up to 50 worksheets, 25,000 rows, 256 columns and 250,000 cells per sheet, 500 slides and two million characters overall. Large batches may need splitting into fewer than 2,500 search chunks.
 - Search uses local Ollama embeddings and embedded Chroma. Review source excerpts. Text in documents can contain misleading model instructions. Approve sensitive decisions and calculations yourself.
-- A Python job runs in a new worker inside a sandboxed iframe. `/mnt/uploads` contains the explicitly made available inputs. Write results into `/mnt/output`. Jobs have a 30 second timeout and bounded input and text output. A missing wheel causes a local error. JavaScript, browser memory limits and the browser's own security model still matter. Run reviewed code only. A Python job does not have host-shell or arbitrary host file access.
+- Each message accepts up to five attachments, including inline images. Image validation runs before the chat is queued. Use one of the supported raster formats and stay within 24 megapixels. Inline data and other message fields share the request size limit.
+- A Python job runs in a new worker inside a sandboxed iframe. `/mnt/uploads` contains the explicitly made available inputs. Write results into `/mnt/output`. Each run has 30 seconds, up to 262,144 code characters, up to 100 selected files and folders totaling 20 MiB, and bounded text output. Inputs are copied for each run. Changes to those copies last only for the current run. A missing wheel causes a local error.
+- The build records SHA-256 hashes for the four Python runtime files and available wheels. The browser checks the manifest against a fingerprint in the compiled app and verifies each required file before starting the worker. If a check fails, restore the complete matching build from trusted media and refresh the browser. These checks detect mismatched or damaged files. They rely on the integrity of the original build and server. JavaScript, browser memory limits and the browser's own security model still matter. Run reviewed code only. A Python job does not have host-shell or arbitrary host file access.
 - Response exports create in-memory `.docx`, `.xlsx` and `.pptx` documents in the application. Markdown tables work best for spreadsheets. Numeric columns can receive fixed SUM and AVERAGE formulas. Generated text is never interpreted as a supplied spreadsheet formula. Review and protect downloaded files on the client.
 
 ## Verify the deployment
@@ -160,14 +162,17 @@ backend/.venv/bin/python -m unittest discover -s backend/test
 npm run test:frontend -- --run
 npm run build
 backend/.venv/bin/python scripts/test-sandbox.py
+backend/.venv/bin/python scripts/test-local.py --onboarding
 backend/.venv/bin/python scripts/test-local.py --vision qwen3.5:0.8b --gateway --tls --browser
 docker compose build --pull=false open-webui gateway
 backend/.venv/bin/python scripts/test-local.py --compose --browser
 ```
 
-The TLS test uses a temporary certificate on loopback. Confirm the real network, organizational CA, client trust, backup recovery, memory budget and user load on the intended hardware. The Compose test uses a new random project name and removes only its own disposable volumes.
+The onboarding test first checks that the server rejects LAN startup without an administrator. It then creates an administrator locally, restarts the disposable server with HTTPS and signs in from a new browser profile. The browser trusts only the temporary test key for that run. The test uses loopback and leaves the machine trust store unchanged. Confirm the real network, organizational CA, client trust, backup recovery, memory budget and user load on the intended hardware. The Compose test uses a new random project name and removes only its own disposable volumes.
 
 ## Local data and session lifecycle
+
+The app keeps saved web citations and search results readable without loading remote pages or icons. Desktop notifications use generic text. In-app alerts can still show private content. Lock your screen when away.
 
 The server stores conversations, files, model grants and account data locally. Use full-disk encryption, a dedicated OS identity and protected backups. Retain data only as permitted by your organization. Deleting an item from the app does not erase its copies in backups, earlier exports or browser storage.
 

@@ -1,6 +1,7 @@
 """Offline Ollama inventory, admission control, local model selection and memory policy."""
 
 import asyncio
+import math
 import os
 import re
 from collections import Counter
@@ -239,24 +240,32 @@ def constrain(payload: dict, caps: list[str]):
         payload.pop('think', None)
     if 'vision' not in caps and any(m.get('images') for m in payload.get('messages', [])):
         raise HTTPException(400, 'Use Scan text or select a local vision model for images.')
-    options = payload.get('options') or {}
-    safe = {
-        k: v
-        for k, v in options.items()
-        if k
-        in {
-            'seed',
-            'temperature',
-            'top_p',
-            'top_k',
-            'min_p',
-            'stop',
-            'repeat_penalty',
-            'frequency_penalty',
-            'presence_penalty',
-            'repeat_last_n',
-        }
-    }
+    options = payload.get('options')
+    if options is None:
+        options = {}
+    if not isinstance(options, dict):
+        raise HTTPException(400, 'Invalid model options.')
+    safe = {}
+    for key, value in options.items():
+        if key == 'stop':
+            stops = [value] if isinstance(value, str) else value
+            if (
+                not isinstance(stops, list)
+                or len(stops) > 64
+                or not all(isinstance(stop, str) and len(stop) <= 1024 for stop in stops)
+            ):
+                raise HTTPException(400, 'Invalid stop sequences.')
+            safe[key] = [stop for stop in stops if stop]
+        elif key in {'seed', 'top_k', 'repeat_last_n'}:
+            if type(value) is not int or not -(2**31) <= value < 2**31:
+                raise HTTPException(400, f'Invalid model option {key}.')
+            if key == 'repeat_last_n' and value > CONTEXT:
+                value = CONTEXT
+            safe[key] = value
+        elif key in {'temperature', 'top_p', 'min_p', 'repeat_penalty', 'frequency_penalty', 'presence_penalty'}:
+            if type(value) not in (int, float) or abs(value) > 3.4e38 or not math.isfinite(value):
+                raise HTTPException(400, f'Invalid model option {key}.')
+            safe[key] = value
     for option, limit in [('num_ctx', CONTEXT), ('num_predict', OUTPUT)]:
         value = options.get(option)
         safe[option] = value if type(value) is int and 0 < value <= limit else limit

@@ -71,6 +71,12 @@ class AttachmentTests(unittest.TestCase):
     def test_invalid_inputs(self):
         for invalid in [
             {'messages': 'invalid'},
+            {'files': [{'type': 'image', 'url': 'data:image/png;base64,broken'}]},
+            {'messages': [{'content': [{'type': 'image_url', 'image_url': 'example'}] * 6}]},
+            {'messages': [{
+                'files': [{'type': 'text', 'content': 'note'}],
+                'content': [{'type': 'image_url', 'image_url': 'example'}] * 5,
+            }]},
             {'messages': [{'content': [None]}]},
             {'files': [{'type': 'text', 'collection_name': 'file-private'}]},
             {'files': [{'type': 'file', 'id': 'example'}] * 6},
@@ -88,6 +94,16 @@ class AttachmentTests(unittest.TestCase):
         Image.new('RGB', (80, 40)).save(raw, 'PNG')
         data = 'data:image/png;base64,' + base64.b64encode(raw.getvalue()).decode('ascii')
         check_image(data)
+        with patch('open_webui.utils.local_inputs.check_image', wraps=check_image) as verify:
+            message = {
+                'files': [{'type': 'image', 'url': data}],
+                'content': [{'type': 'image_url', 'image_url': {'url': data}}],
+            }
+            self.assertEqual(chat_file_references({'messages': [message], 'user_message': message}), set())
+            verify.assert_called_once_with(data)
+        with patch('open_webui.utils.local_inputs.MAX_IMAGE_BYTES', 5), self.assertRaises(HTTPException) as error:
+            check_image(data)
+        self.assertEqual(error.exception.status_code, 413)
         for value in ['data:image/png;base64,!', 'data:image/svg+xml;base64,AA==', 'data:image/jpg;base64,AA==']:
             with self.assertRaises(HTTPException):
                 check_image(value)

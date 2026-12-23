@@ -36,7 +36,7 @@ export const USAGE_POOL: Writable<null | string[]> = writable(null);
 export const theme = writable('system');
 
 export const shortCodesToEmojis = writable(
-	Object.entries(emojiShortCodes).reduce((acc, [key, value]) => {
+	Object.entries(emojiShortCodes).reduce<Record<string, string>>((acc, [key, value]) => {
 		if (typeof value === 'string') {
 			acc[value] = key;
 		} else {
@@ -54,8 +54,15 @@ export const TTSWorker = writable(null);
 export const chatId = writable('');
 export const chatTitle = writable('');
 
-export const channels = writable([]);
-export const channelId = writable(null);
+export type ChannelSummary = {
+	id: string;
+	type: string | null;
+	name?: string;
+	unread_count?: number;
+	last_message_at?: number;
+};
+export const channels = writable<ChannelSummary[]>([]);
+export const channelId = writable<string | null>(null);
 
 export { chats, pinnedChats } from './chatList';
 export const pinnedNotes = writable([]);
@@ -323,6 +330,8 @@ type Document = {
 };
 
 type Config = {
+	onboarding?: boolean;
+	metadata?: { auth_logo_position?: string; login_footer?: string };
 	license_metadata: any;
 	status: boolean;
 	name: string;

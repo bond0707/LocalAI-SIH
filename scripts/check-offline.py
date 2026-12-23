@@ -44,12 +44,20 @@ def check_assets():
     ):
         path = ui / file
         require(path.is_file() and path.stat().st_size, f'Missing built UI asset {file}. Run npm run build.')
-    packages = json.loads((ui / 'pyodide/offline.json').read_text())['packages']
+    manifest = json.loads((ui / 'pyodide/offline.json').read_text())
+    core = manifest.get('core', {})
+    require(
+        set(core) == {'pyodide.js', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'python_stdlib.zip'},
+        'Missing Python runtime hashes. Rebuild the UI.',
+    )
+    for name, digest in core.items():
+        check_digest(ui / 'pyodide' / name, digest)
+    packages = manifest['packages']
     for wheel in packages.values():
         name = wheel['file_name']
         require(re.fullmatch(r'[\w.+-]+\.whl', name), 'Unexpected Pyodide wheel name.')
         check_digest(ui / 'pyodide' / name, wheel['sha256'])
-    print(f'OK  UI, Python sandbox and {len(packages)} optional wheels verified against the build manifest')
+    print(f'OK  UI, {len(core)} Python runtime files and {len(packages)} optional wheels verified against the build manifest')
 
 
 def check_python():

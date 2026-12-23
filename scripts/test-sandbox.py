@@ -1,5 +1,6 @@
 """Exercise the actual sandbox in headless Chromium without a server or Internet."""
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -16,6 +17,8 @@ def bundle():
     source = (ROOT / 'src/lib/pyodide/pyodideSandboxHost.ts').read_text()
     runner = (ROOT / 'src/lib/pyodide/runner.js').read_text()
     source = source.replace("import runner from './runner.js?raw';", f'const runner = {json.dumps(runner)};')
+    digest = hashlib.sha256((STATIC / 'pyodide/offline.json').read_bytes()).hexdigest()
+    source = source.replace('declare const LOCALAI_RUNTIME_DIGEST: string;', f'const LOCALAI_RUNTIME_DIGEST = "{digest}";')
     return subprocess.run(
         ['node_modules/.bin/esbuild', '--loader=ts', '--format=iife', '--global-name=local'],
         input=source,
@@ -29,6 +32,7 @@ def bundle():
 def main():
     js = bundle()
     unexpected = []
+    damaged = None
 
     def respond(route):
         url = urlsplit(route.request.url)
@@ -37,6 +41,8 @@ def main():
             return route.abort()
         if url.path == '/':
             return route.fulfill(content_type='text/html', body='<html><body></body></html>')
+        if url.path == damaged:
+            return route.fulfill(body=b'incomplete local copy')
         if url.path == '/sandbox.html' or url.path.startswith('/pyodide/'):
             return route.fulfill(path=STATIC / url.path.lstrip('/'))
         unexpected.append(url.path)
@@ -65,6 +71,11 @@ def main():
         output = run('print("hello")\nx=6\nx*7')
         assert output['stdout'].strip() == 'hello' and output['result'] == '42', output
         print('PASS arithmetic, stdout and expression results')
+        for damaged in ('/pyodide/offline.json', '/pyodide/pyodide.js', '/pyodide/python_stdlib.zip'):
+            assert 'checksum mismatch' in run('42')['stderr']
+            assert page.locator('iframe').count() == 0
+        damaged = None
+        print('PASS incomplete runtime files rejected before execution')
         error = run('print(x)')
         assert 'NameError' in error['stderr'], error
         output = run('1 / 0')
@@ -100,6 +111,24 @@ except Exception:
 
         assert 'error' in fs({'type': 'fs:upload', 'name': '../private', 'text': 'bad'})
         assert 'error' in fs({'type': 'fs:mkdir', 'path': '/tmp'})
+        assert 'error' in fs({'type': 'fs:mkdir', 'path': '/mnt/uploads/missing/name'})
+        assert 'error' in fs({'type': 'fs:mkdir', 'path': '/mnt/uploads//x'})
+        assert fs({'type': 'fs:mkdir', 'path': '/mnt/uploads/data'})['success']
+        assert 'error' in fs({'type': 'fs:upload', 'name': 'data', 'text': 'conflict'})
+        assert fs({'type': 'fs:upload', 'dir': '/mnt/uploads/data', 'name': 'n', 'text': '1'})['success']
+        assert fs({'type': 'fs:list', 'path': '/mnt/uploads/data'})['entries'][0]['size'] == 1
+        assert fs({'type': 'fs:delete', 'path': '/mnt/uploads/data'})['success']
+        assert 'error' in fs({'type': 'fs:upload', 'dir': '/mnt/uploads/data', 'name': 'n', 'text': '1'})
+        assert 'error' in fs({'type': 'fs:upload', 'name': 'x' * 256, 'text': '1'})
+        assert 'error' in fs({'type': 'fs:upload', 'files': [{'name': 'bad', 'data': 1}]})
+        assert 'at most' in run(' ' * 262145)['stderr']
+        for i in range(100):
+            assert fs({'type': 'fs:mkdir', 'path': f'/mnt/uploads/batch{i}'})['success']
+        assert 'error' in fs({'type': 'fs:mkdir', 'path': '/mnt/uploads/extra'})
+        assert 'error' in fs({'type': 'fs:upload', 'name': 'extra', 'text': '1'})
+        assert len(fs({'type': 'fs:list'})['entries']) == 100
+        page.evaluate("host.terminate(); window.host = new local.PyodideSandboxHost()")
+        print('PASS bounded code, nested uploads, input limits and atomic failure')
         assert fs({'type': 'fs:upload', 'name': 'numbers.csv', 'text': '10,32'})['success']
         output = run("""
 from pathlib import Path
@@ -122,6 +151,9 @@ print(result)
         assert 'not staged' in output['stderr'], output
         packages = json.loads((STATIC / 'pyodide/offline.json').read_text())['packages']
         if 'numpy' in packages:
+            damaged = '/pyodide/' + packages['numpy']['file_name']
+            assert 'checksum mismatch' in run('import numpy', ['numpy'])['stderr']
+            damaged = None
             output = run('import numpy as np\nprint(np.sum([2, 3]))', ['numpy'])
             assert output['stdout'].strip() == '5', output
             print('PASS optional local NumPy wheel')

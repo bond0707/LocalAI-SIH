@@ -2,6 +2,7 @@
 	import { createEventDispatcher, getContext } from 'svelte';
 	import { WEBUI_API_BASE_URL } from '$lib/constants';
 
+	import { localLink } from '$lib/utils/localLink';
 	import { formatFileSize } from '$lib/utils';
 	import { settings, showFileNavPath } from '$lib/stores';
 
@@ -23,7 +24,15 @@
 	export let modal = false;
 	export let loading = false;
 
-	export let item = null;
+	export let item: {
+		type?: string;
+		name?: string;
+		id?: string;
+		path?: string;
+		url?: string;
+		content?: unknown;
+		file?: { data?: { content?: unknown } };
+	} | null = null;
 	export let edit = false;
 	export let small = false;
 
@@ -64,15 +73,15 @@
 		} else if (item?.file?.data?.content || item?.type === 'file' || item?.content || modal) {
 			showModal = !showModal;
 		} else {
-			if (url) {
+			if (url && localLink(url, location.origin)) {
 				if (type === 'file') {
 					if (url.startsWith('http')) {
-						window.open(`${url}/content`, '_blank').focus();
+						window.open(`${url}/content`, '_blank', 'noopener,noreferrer');
 					} else {
-						window.open(`${WEBUI_API_BASE_URL}/files/${url}/content`, '_blank').focus();
+						window.open(`${WEBUI_API_BASE_URL}/files/${url}/content`, '_blank', 'noopener,noreferrer');
 					}
 				} else {
-					window.open(`${url}`, '_blank').focus();
+					window.open(`${url}`, '_blank', 'noopener,noreferrer');
 				}
 			}
 		}

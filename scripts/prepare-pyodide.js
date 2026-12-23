@@ -1,14 +1,17 @@
 // A build must also work on a disconnected host. The core Python runtime comes
 // from the locked npm package. Optional wheels are supplied by the operator.
 import { createHash } from 'node:crypto';
-import { mkdir, copyFile, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const dest = 'static/pyodide';
 const source = 'node_modules/pyodide';
 await mkdir(dest, { recursive: true });
+const core = {};
 for (const name of ['pyodide.js', 'pyodide.asm.mjs', 'pyodide.asm.wasm', 'python_stdlib.zip']) {
-	await copyFile(join(source, name), join(dest, name));
+	const bytes = await readFile(join(source, name));
+	core[name] = createHash('sha256').update(bytes).digest('hex');
+	await writeFile(join(dest, name), bytes);
 }
 
 const lock = JSON.parse(await readFile(join(source, 'pyodide-lock.json'), 'utf8'));
@@ -43,7 +46,7 @@ for (const [name, pkg] of Object.entries(lock.packages)) {
 }
 await writeFile(
 	join(dest, 'offline.json'),
-	JSON.stringify({ info: lock.info, packages: available })
+	JSON.stringify({ info: lock.info, core, packages: available })
 );
 console.log(
 	'Prepared local Python runtime with ' + Object.keys(available).length + ' verified wheels.'

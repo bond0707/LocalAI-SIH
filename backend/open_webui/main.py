@@ -1009,7 +1009,7 @@ async def chat_completion(
     session_id = form_data.get('session_id')
     if session_id and (not isinstance(session_id, str) or get_user_id_from_session_pool(session_id) != user.id):
         raise HTTPException(403, 'Reconnect to the local server before sending a message.')
-    for file_id in chat_file_references(form_data):
+    for file_id in await asyncio.to_thread(chat_file_references, form_data):
         if not await has_access_to_file(file_id, 'read', user):
             raise HTTPException(404, 'Attachment unavailable.')
     # Rebuild visibility from current grants before creating chat records or fan-out tasks.

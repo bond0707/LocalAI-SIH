@@ -10,10 +10,20 @@ type Job = {
 	dir?: string;
 };
 
-type Wheel = { file_name: string; depends: string[] };
+declare const LOCALAI_RUNTIME_DIGEST: string;
+type Wheel = { file_name: string; depends: string[]; sha256: string };
+type RuntimeManifest = {
+	core: Record<string, string>;
+	info: Record<string, unknown>;
+	packages: Record<string, Wheel>;
+};
+const MAX_FILES = 100;
+const MAX_CODE = 256 * 1024;
 const MAX_OUTPUT = 2 * 1024 * 1024;
-const MAX_INPUT = 20 * 1024 * 1024;
-const asset = async (name: string, signal: AbortSignal) => {
+export const MAX_INPUT = 20 * 1024 * 1024;
+const asset = async (name: string, expected: string, signal: AbortSignal) => {
+	if (!crypto.subtle || !expected)
+		throw new Error('Python requires local HTTPS or localhost and a verified build.');
 	if (!/^[\w.+-]+$/.test(name)) throw new Error('Invalid local runtime asset');
 	const response = await fetch('/pyodide/' + name, {
 		signal,
@@ -22,28 +32,33 @@ const asset = async (name: string, signal: AbortSignal) => {
 		redirect: 'error'
 	});
 	if (!response.ok) throw new Error('Missing Python runtime asset: ' + name);
-	return response;
+	const bytes = await response.arrayBuffer();
+	const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+	const actual = Array.from(hash, (n) => n.toString(16).padStart(2, '0')).join('');
+	if (actual !== expected) throw new Error('Python runtime checksum mismatch: ' + name);
+	return bytes;
 };
 
 async function prepare(packages: string[], signal: AbortSignal) {
-	const lock: { packages: Record<string, Wheel> } = await (
-		await asset('offline.json', signal)
-	).json();
-	const needed = new Set(['python_stdlib.zip', 'pyodide.asm.mjs', 'pyodide.asm.wasm']);
+	const manifest = await asset('offline.json', LOCALAI_RUNTIME_DIGEST, signal);
+	const { core, ...lock }: RuntimeManifest = JSON.parse(new TextDecoder().decode(manifest));
+	const needed = new Map<string, string>([
+		['python_stdlib.zip', core['python_stdlib.zip']],
+		['pyodide.asm.mjs', core['pyodide.asm.mjs']],
+		['pyodide.asm.wasm', core['pyodide.asm.wasm']]
+	]);
 	const add = (name: string) => {
 		const wheel = lock.packages[name];
 		if (!wheel?.file_name) throw new Error('Python package is not staged locally: ' + name);
 		if (needed.has(wheel.file_name)) return;
-		needed.add(wheel.file_name);
+		needed.set(wheel.file_name, wheel.sha256);
 		wheel.depends.forEach(add);
 	};
 	packages.forEach(add);
 	const entries = await Promise.all(
-		[...needed].map(
-			async (name) => [name, await (await asset(name, signal)).arrayBuffer()] as const
-		)
+		[...needed].map(async ([name, hash]) => [name, await asset(name, hash, signal)] as const)
 	);
-	const loader = await (await asset('pyodide.js', signal)).text();
+	const loader = new TextDecoder().decode(await asset('pyodide.js', core['pyodide.js'], signal));
 	return { source: loader + '\n' + runner, assets: Object.fromEntries(entries), lock };
 }
 
@@ -68,7 +83,13 @@ export class PyodideSandboxHost extends EventTarget {
 	private files(job: Job) {
 		const path = job.path || job.dir || '/mnt/uploads';
 		const parts = path.split('/');
-		if (parts.includes('..') || parts.includes('.')) throw new Error('Invalid file path');
+		if (
+			path.length > 1024 ||
+			parts.length > 18 ||
+			!path.startsWith('/') ||
+			(path !== '/' && !parts.slice(1).every(safeName))
+		)
+			throw new Error('Invalid file path');
 		const prefix = path === '/' ? '/' : path + '/';
 		switch (job.type) {
 			case 'fs:read': {
@@ -86,21 +107,23 @@ export class PyodideSandboxHost extends EventTarget {
 				return { entries };
 			}
 			case 'fs:upload':
-			case 'fs:mkdir':
+			case 'fs:mkdir': {
 				if (!prefix.startsWith('/mnt/uploads/'))
 					throw new Error('Use /mnt/uploads for local files.');
-				if (job.type === 'fs:mkdir') this.inputs.set(path, null);
-				else {
-					const next = new Map(this.inputs);
-					for (const file of job.files ?? []) {
-						if (!safeName(file.name)) throw new Error('Invalid file name');
-						next.set(prefix + file.name, file.data);
-					}
-					if (next.size > 100 || totalBytes(next) > MAX_INPUT)
-						throw new Error('Sandbox input limit reached.');
-					this.inputs = next;
+				const next = new Map(this.inputs);
+				if (job.type === 'fs:mkdir') {
+					const parent = path.slice(0, path.lastIndexOf('/'));
+					if (next.get(parent) !== null || (next.has(path) && next.get(path) !== null))
+						throw new Error('Invalid folder location.');
+					next.set(path, null);
+				} else {
+					if (next.get(path) !== null) throw new Error('Select a folder for uploads.');
+					for (const file of job.files ?? []) addInput(next, prefix, file);
 				}
+				checkInputs(next);
+				this.inputs = next;
 				break;
+			}
 			case 'fs:delete':
 				if (!path.startsWith('/mnt/uploads/')) break;
 				for (const key of this.inputs.keys())
@@ -150,12 +173,11 @@ export class PyodideSandboxHost extends EventTarget {
 		const timeout = setTimeout(() => fail('Python stopped after 30 seconds.'), 30000);
 		this.active = stop;
 		try {
+			if (typeof job.code !== 'string' || job.code.length > MAX_CODE)
+				throw new Error('Python code must be at most 262,144 characters.');
 			const inputs = new Map(this.inputs);
-			for (const file of job.files ?? []) {
-				if (!safeName(file.name)) throw new Error('Invalid file name');
-				inputs.set('/mnt/uploads/' + file.name, file.data);
-			}
-			if (totalBytes(inputs) > MAX_INPUT) throw new Error('Sandbox inputs exceed 20 MB.');
+			for (const file of job.files ?? []) addInput(inputs, '/mnt/uploads/', file);
+			checkInputs(inputs);
 			const files = Array.from(inputs, ([path, data]) => ({ path, data }));
 			const packages = [...new Set(job.packages ?? [])];
 			const { source, assets, lock } = await prepare(packages, controller.signal);
@@ -202,6 +224,35 @@ export class PyodideSandboxHost extends EventTarget {
 }
 
 const safeName = (name: string) =>
-	Boolean(name) && !/[/\\\0]/.test(name) && name !== '.' && name !== '..';
+	typeof name === 'string' &&
+	name.length > 0 &&
+	name.length <= 255 &&
+	!/[/\\\0]/.test(name) &&
+	name !== '.' &&
+	name !== '..';
+
+function addInput(
+	inputs: Map<string, ArrayBuffer | null>,
+	prefix: string,
+	file: { name: string; data: ArrayBuffer }
+) {
+	const path = prefix + file.name;
+	if (
+		!safeName(file.name) ||
+		path.length > 1024 ||
+		path.split('/').length > 18 ||
+		inputs.get(path) === null ||
+		!(file.data instanceof ArrayBuffer)
+	)
+		throw new Error('Invalid input file.');
+	inputs.set(path, file.data);
+}
+
+function checkInputs(inputs: Map<string, ArrayBuffer | null>) {
+	// The two permanent directories are not part of the user allowance.
+	if (inputs.size > MAX_FILES + 2 || totalBytes(inputs) > MAX_INPUT)
+		throw new Error('Python accepts up to 100 items and 20 MiB of input.');
+}
+
 const totalBytes = (files: Map<string, ArrayBuffer | null>) =>
 	[...files.values()].reduce((sum, data) => sum + (data?.byteLength ?? 0), 0);

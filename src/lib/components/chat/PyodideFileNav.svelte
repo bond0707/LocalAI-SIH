@@ -1,9 +1,7 @@
-<script context="module">
-	let savedPyodidePath = '/mnt/uploads';
-</script>
-
 <script lang="ts">
 	import { getContext, onMount, onDestroy, tick } from 'svelte';
+	import { toast } from 'svelte-sonner';
+	import { MAX_INPUT } from '$lib/pyodide/pyodideSandboxHost';
 	import { pyodideWorker } from '$lib/stores';
 	import { createPyodideWorker } from '$lib/pyodide/createPyodideWorker';
 	import type { FileEntry } from '$lib/apis/terminal';
@@ -21,7 +19,7 @@
 	export let overlay = false;
 
 	// ── State ─────────────────────────────────────────────────────────────
-	let currentPath = savedPyodidePath;
+	let currentPath = '/mnt/uploads';
 	let entries: FileEntry[] = [];
 	let loading = false;
 	let error: string | null = null;
@@ -119,7 +117,8 @@
 				if (event.data?.id !== id) return;
 				clearTimeout(timeout);
 				worker.removeEventListener('message', handler);
-				resolve(event.data);
+				if (event.data.error) reject(new Error(event.data.error));
+				else resolve(event.data);
 			}
 
 			worker.addEventListener('message', handler);
@@ -151,7 +150,6 @@
 		selectedFile = null;
 		clearPreview();
 		currentPath = path.endsWith('/') ? path : path + '/';
-		savedPyodidePath = currentPath;
 		pushNavHistory(currentPath);
 
 		try {
@@ -184,9 +182,7 @@
 
 		try {
 			const res = await sendWorkerMessage({ type: 'fs:read', path: filePath });
-			if (res.error) {
-				fileContent = `Error: ${res.error}`;
-			} else if (isImage(filePath)) {
+			if (isImage(filePath)) {
 				const blob = new Blob([res.data]);
 				fileImageUrl = URL.createObjectURL(blob);
 			} else {
@@ -224,7 +220,7 @@
 				URL.revokeObjectURL(url);
 			}
 		} catch (e) {
-			console.error('Download failed:', e);
+			toast.error(e instanceof Error ? e.message : 'Download failed.');
 		}
 	};
 
@@ -243,7 +239,7 @@
 			}
 			await loadDir(currentPath);
 		} catch (e) {
-			console.error('Delete failed:', e);
+			toast.error(e instanceof Error ? e.message : 'Delete failed.');
 		}
 	};
 
@@ -264,7 +260,7 @@
 			await sendWorkerMessage({ type: 'fs:mkdir', path: folderPath });
 			await loadDir(currentPath);
 		} catch (e) {
-			console.error('Failed to create folder:', e);
+			toast.error(e instanceof Error ? e.message : 'Failed to create folder.');
 		}
 	};
 
@@ -288,23 +284,27 @@
 			});
 			await loadDir(currentPath);
 		} catch (e) {
-			console.error('Failed to create file:', e);
+			toast.error(e instanceof Error ? e.message : 'Failed to create file.');
 		}
 	};
 
 	const uploadFiles = async (fileList: File[]) => {
 		const payloads: { name: string; data: ArrayBuffer }[] = [];
-		for (const file of fileList) {
-			payloads.push({ name: file.name, data: await file.arrayBuffer() });
+		if (fileList.length > 100 || fileList.reduce((sum, file) => sum + file.size, 0) > MAX_INPUT) {
+			toast.error('Python accepts up to 100 items and 20 MiB of input.');
+			return;
 		}
 		try {
+			for (const file of fileList) {
+				payloads.push({ name: file.name, data: await file.arrayBuffer() });
+			}
 			await sendWorkerMessage({
 				type: 'fs:upload',
 				files: payloads,
 				dir: currentPath.replace(/\/$/, '') || '/'
 			});
 		} catch (e) {
-			console.error('Upload failed:', e);
+			toast.error(e instanceof Error ? e.message : 'Upload failed.');
 		}
 		await loadDir(currentPath);
 	};

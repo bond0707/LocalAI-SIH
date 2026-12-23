@@ -1,40 +1,9 @@
-<script>
+<script lang="ts">
 	import { getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
 	export let show = true;
 	export let getStartedHandler = () => {};
-
-	let videoElement;
-	let playOnInteractionRegistered = false;
-
-	function playBackgroundVideo() {
-		if (!videoElement) {
-			return;
-		}
-
-		videoElement.play().catch(() => {
-			if (playOnInteractionRegistered) {
-				return;
-			}
-
-			playOnInteractionRegistered = true;
-
-			const playOnInteraction = () => {
-				videoElement.play().catch(() => {});
-				document.removeEventListener('click', playOnInteraction);
-				document.removeEventListener('touchstart', playOnInteraction);
-				playOnInteractionRegistered = false;
-			};
-
-			document.addEventListener('click', playOnInteraction);
-			document.addEventListener('touchstart', playOnInteraction);
-		});
-	}
-
-	$: if (show && videoElement) {
-		playBackgroundVideo();
-	}
 </script>
 
 {#if show}
@@ -53,9 +22,7 @@
 		</div>
 
 		<video
-			bind:this={videoElement}
 			class="absolute inset-0 h-full w-full object-cover"
-			src="/assets/welcome.mp4"
 			autoplay
 			muted
 			loop
@@ -63,7 +30,13 @@
 			preload="auto"
 			poster="/assets/welcome.webp"
 			aria-hidden="true"
-		></video>
+		>
+			<source
+				src="/assets/welcome.mp4"
+				type="video/mp4"
+				media="(prefers-reduced-motion: no-preference)"
+			/>
+		</video>
 
 		<div class="absolute inset-0 bg-linear-to-t from-black/80 via-black/20 to-transparent"></div>
 		<div class="absolute inset-0 bg-linear-to-r from-black/50 via-black/10 to-transparent"></div>
@@ -84,7 +57,7 @@
 
 					<p class="mt-6 max-w-xl text-sm leading-relaxed font-light text-white/60 lg:text-base">
 						{$i18n.t(
-							'Run AI on your own terms. Connect any model, extend with code, and protect what matters without compromise. Your models, your data, your machine, wherever you open it.'
+							'Chat with models on this server, scan documents and run Python in your browser. Create the first administrator here, then add a separate account for each person.'
 						)}
 					</p>
 
@@ -109,14 +82,7 @@
 							</svg>
 						</button>
 
-						<a
-							class="inline-flex items-center text-sm text-white/60 transition hover:text-white"
-							href="https://docs.openwebui.com/"
-							target="_blank"
-							rel="noopener noreferrer"
-						>
-							{$i18n.t('Read the docs')}
-						</a>
+						<span class="text-sm text-white/75">Local setup · No internet required</span>
 					</div>
 				</div>
 			</div>

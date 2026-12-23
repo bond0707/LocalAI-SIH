@@ -4,7 +4,7 @@
 	import { fade } from 'svelte/transition';
 	import DOMPurify from 'dompurify';
 	import { marked } from 'marked';
-	import { WEBUI_BASE_URL } from '$lib/constants';
+	import { localLink } from '$lib/utils/localLink';
 
 	const dispatch = createEventDispatcher();
 	const i18n = getContext('i18n');
@@ -31,15 +31,13 @@
 		error: 'bg-red-500/20 text-red-700 dark:text-red-200'
 	};
 
-	const dismiss = (id) => {
+	const dismiss = (id: string) => {
 		dismissed = true;
 		dispatch('dismiss', id);
 	};
 
 	onMount(() => {
 		mounted = true;
-
-		console.log('Banner mounted:', banner);
 	});
 </script>
 
@@ -68,11 +66,12 @@
 						{/if}
 					</div>
 
-					{#if banner.url}
+					{#if banner.url && localLink(banner.url, window.location.origin)}
 						<div class="flex md:hidden group w-fit md:items-center">
 							<a
 								class="text-gray-700 dark:text-white text-xs font-normal underline"
-								href="{WEBUI_BASE_URL}/assets/files/whitepaper.pdf"
+								href={banner.url}
+								rel="noopener noreferrer"
 								target="_blank"
 							>
 								{$i18n.t('Learn More')}
@@ -100,15 +99,22 @@
 					{/if}
 				</div>
 				<div class="flex-1 text-xs text-gray-700 dark:text-white max-h-60 overflow-y-auto">
-					{@html DOMPurify.sanitize(marked.parse((banner?.content ?? '').replace(/\n/g, '<br>')))}
+					{@html DOMPurify.sanitize(
+						marked.parse((banner?.content ?? '').replace(/\n/g, '<br>'), { async: false }),
+						{
+							ALLOWED_TAGS: ['b', 'strong', 'em', 'i', 'br', 'p', 'code', 'ul', 'li'],
+							ALLOWED_ATTR: []
+						}
+					)}
 				</div>
 			</div>
 
-			{#if banner.url}
+			{#if banner.url && localLink(banner.url, window.location.origin)}
 				<div class="hidden md:flex group w-fit md:items-center">
 					<a
 						class="text-gray-700 dark:text-white text-xs font-normal underline"
-						href="/"
+						href={banner.url}
+						rel="noopener noreferrer"
 						target="_blank"
 					>
 						{$i18n.t('Learn More')}

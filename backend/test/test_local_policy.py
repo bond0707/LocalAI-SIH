@@ -257,6 +257,20 @@ class TestModelPolicy(unittest.TestCase):
         self.assertFalse(models.local_tag({'model': 'local:cloud'}))
         self.assertFalse(models.local_tag({'model': 'named-local', 'remote_host': 'cloud.invalid'}))
 
+    def test_validated_model_options(self):
+        payload = {'options': {'seed': 42, 'stop': 'END', 'top_p': 0.7, 'repeat_last_n': 99999}}
+        models.constrain(payload, ['completion'])
+        self.assertEqual(payload['options']['stop'], ['END'])
+        self.assertEqual(payload['options']['repeat_last_n'], models.CONTEXT)
+        self.assertEqual(payload['options']['top_p'], 0.7)
+        for invalid in (
+            'invalid', [], {'seed': True}, {'top_k': 4.5}, {'min_p': float('nan')},
+            {'temperature': float('inf')}, {'stop': [1]}, {'stop': ['x' * 1025]},
+        ):
+            with self.subTest(options=invalid), self.assertRaises(HTTPException) as error:
+                models.constrain({'options': invalid}, ['completion'])
+            self.assertEqual(error.exception.status_code, 400)
+
     def test_local_alias_allowed_only_with_manifest(self):
         def respond(req):
             payload = {'models': [{'model': 'alias:latest', 'digest': '123', 'size': 20}]}

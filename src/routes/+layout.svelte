@@ -1,7 +1,12 @@
-<script>
-	import { browserSessionChanged, setBrowserLogin, startBrowserSession } from '$lib/utils/browserSession';
+<script lang="ts">
+	import {
+		browserSessionChanged,
+		setBrowserLogin,
+		startBrowserSession
+	} from '$lib/utils/browserSession';
 	import { io } from 'socket.io-client';
 	import { spring } from 'svelte/motion';
+	import { MAX_INPUT } from '$lib/pyodide/pyodideSandboxHost';
 	import { createPyodideWorker, pythonPackages } from '$lib/pyodide/createPyodideWorker';
 	import { Toaster, toast } from 'svelte-sonner';
 
@@ -28,19 +33,21 @@
 		isApp,
 		toolServers,
 		playingNotificationSound,
+		type ChannelSummary,
 		channels,
 		channelId,
 		terminalServers,
 		showControls,
 		showFileNavPath,
 		showFileNavDir,
-		pyodideWorker,
+		pyodideWorker
 	} from '$lib/stores';
 	import { refreshChatList } from '$lib/stores/chatList';
 	import { getFileContentById } from '$lib/apis/files';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { beforeNavigate } from '$app/navigation';
+	import { guardLocalNavigation } from '$lib/utils/localLink';
 	import { updated } from '$app/state';
 
 	import i18n, { initI18n, getLanguages, changeLanguage } from '$lib/i18n';
@@ -98,19 +105,18 @@
 	const bc = new BroadcastChannel('active-tab-channel');
 
 	let loaded = false;
-	let tokenTimer = null;
+	let tokenTimer: ReturnType<typeof setInterval> | null = null;
 	let isAuthRedirectInProgress = false;
 
 	let showRefresh = false;
 
-
-	let heartbeatInterval = null;
-	let disconnectToastTimer = null;
+	let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+	let disconnectToastTimer: ReturnType<typeof setInterval> | null = null;
 	let disconnectWarningShown = false;
 	let pageIsVisible = true;
 	let pageWasHidden = false;
 	let lastVisibleAt = Date.now();
-	let disconnectReason = null;
+	let disconnectReason: string | null = null;
 
 	const BREAKPOINT = 768;
 	const DISCONNECT_TOAST_DELAY_MS = 2000;
@@ -127,8 +133,8 @@
 	const recentlyResumed = () =>
 		pageWasHidden && Date.now() - lastVisibleAt < RECENT_RESUME_GRACE_MS;
 
-	const isLikelyResumeDisconnect = (reason) => {
-		return (!pageIsVisible || recentlyResumed()) && RESUME_DISCONNECT_REASONS.has(reason);
+	const isLikelyResumeDisconnect = (reason: string | null) => {
+		return (!pageIsVisible || recentlyResumed()) && RESUME_DISCONNECT_REASONS.has(reason ?? '');
 	};
 
 	const scheduleDisconnectToast = () => {
@@ -150,7 +156,7 @@
 		}, resumeDelay + DISCONNECT_TOAST_DELAY_MS);
 	};
 
-	const setupSocket = async (enableWebsocket) => {
+	const setupSocket = async (enableWebsocket: boolean) => {
 		const _socket = io(`${WEBUI_BASE_URL}` || undefined, {
 			autoConnect: false,
 			reconnection: true,
@@ -282,28 +288,68 @@
 		pyodideWorker.set(null);
 	}
 
-	const executePythonAsWorker = async (id, code, cb, files = []) => {
+	const executePythonAsWorker = async (
+		id: string,
+		code: string,
+		cb: ((output: { stdout?: string; stderr?: string; result?: string }) => void) | undefined,
+		files: { id?: string; filename?: string; name?: string }[] = []
+	) => {
 		// A background chat must never inherit files from the visible conversation.
 		const worker = createPyodideWorker();
 		try {
 			const inputs = [];
+			let size = 0;
+			if (!Array.isArray(files) || files.length > 100) throw new Error('Invalid input list.');
 			for (const file of files) {
-				if (!file?.id) continue;
+				if (!file?.id || !/^[a-zA-Z0-9_-]{1,128}$/.test(file.id)) continue;
 				const content = await getFileContentById(file.id);
+				size += content?.byteLength ?? 0;
+				if (size > MAX_INPUT) {
+					worker.terminate();
+					cb?.({ stderr: 'Python inputs exceed 20 MiB.' });
+					return;
+				}
 				if (content) inputs.push({ name: file.filename || file.name || 'file', data: content });
 			}
 			worker.onmessage = ({ data }) => {
 				worker.terminate();
 				cb?.({ stdout: data.stdout, stderr: data.stderr, result: data.result });
 			};
-			worker.postMessage({ type: 'execute', id, code, packages: pythonPackages(code), files: inputs });
+			worker.postMessage({
+				type: 'execute',
+				id,
+				code,
+				packages: pythonPackages(code),
+				files: inputs
+			});
 		} catch (error) {
 			worker.terminate();
 			cb?.({ stderr: 'Unable to prepare the local Python inputs.' });
 		}
 	};
 
-	const chatEventHandler = async (event, cb) => {
+	type ChatEvent = {
+		chat_id: string;
+		internal?: boolean;
+		data?: {
+			type?: string;
+			data?: {
+				session_id?: string;
+				id?: string;
+				code?: string;
+				files?: Parameters<typeof executePythonAsWorker>[3];
+				title?: string;
+				minutes_until?: number;
+				done?: boolean;
+				content?: string;
+				output?: Parameters<typeof getOutputText>[0];
+			};
+		};
+	};
+	const chatEventHandler = async (
+		event: ChatEvent,
+		cb?: (reply: Record<string, unknown>) => void
+	) => {
 		const chat = $page.url.pathname.includes(`/c/${event.chat_id}`);
 
 		// Skip events from temporary chats that are not the current chat.
@@ -321,7 +367,7 @@
 		const data = event?.data?.data ?? null;
 
 		// Calendar alerts are not chat-scoped, handle before chat_id checks
-		if (type === 'calendar:alert' && data) {
+		if (type === 'calendar:alert' && typeof data?.minutes_until === 'number') {
 			const timeStr =
 				data.minutes_until <= 0
 					? $i18n.t('Starting now')
@@ -342,9 +388,13 @@
 			});
 
 			if ($isLastActiveTab) {
-				if ($settings?.notificationEnabled ?? false) {
-					new Notification(`${data.title} / ${$WEBUI_NAME}`, {
-						body: timeStr,
+				if (
+					$settings?.notificationEnabled &&
+					'Notification' in window &&
+					Notification.permission === 'granted'
+				) {
+					new Notification($WEBUI_NAME, {
+						body: $i18n.t('Open the app to view the update.'),
 						// LICENSE covers this Open WebUI notification identifier.
 						// Do not alter, remove, obscure, or replace it except as LICENSE permits:
 						// https://docs.openwebui.com/license.
@@ -358,8 +408,8 @@
 		// Session-targeted RPC calls (code execution, tool calls, direct completion)
 		// must ALWAYS be processed regardless of active chat or tab visibility,
 		// because the backend's sio.call blocks waiting for our callback response.
-		if (data?.session_id === $socket.id) {
-			if (type === 'execute:python') {
+		if ($socket?.id && data?.session_id === $socket.id) {
+			if (type === 'execute:python' && data.id && typeof data.code === 'string') {
 				executePythonAsWorker(data.id, data.code, cb, data.files || []);
 				return;
 			} else if (type === 'execute:tool' || type === 'request:chat:completion') {
@@ -372,7 +422,7 @@
 			!event?.internal &&
 			((event.chat_id !== $chatId && !$temporaryChatEnabled) || isInBackground)
 		) {
-			if (type === 'chat:completion') {
+			if (type === 'chat:completion' && data) {
 				const { done, content, output, title } = data;
 				const displayTitle = title || $i18n.t('New Chat');
 				const contentPreview = cleanText(removeAllDetails(getOutputText(output) || content || ''));
@@ -385,16 +435,23 @@
 						playingNotificationSound.set(true);
 
 						const audio = new Audio(`/audio/notification.mp3`);
-						audio.play().finally(() => {
-							// Ensure the global state is reset after the sound finishes
-							playingNotificationSound.set(false);
-						});
+						audio
+							.play()
+							.catch(() => {})
+							.finally(() => {
+								// Ensure the global state is reset after the sound finishes
+								playingNotificationSound.set(false);
+							});
 					}
 
 					if ($isLastActiveTab) {
-						if ($settings?.notificationEnabled ?? false) {
-							new Notification(`${displayTitle} / ${$WEBUI_NAME}`, {
-								body: contentPreview,
+						if (
+							$settings?.notificationEnabled &&
+							'Notification' in window &&
+							Notification.permission === 'granted'
+						) {
+							new Notification($WEBUI_NAME, {
+								body: $i18n.t('Open the app to view the update.'),
 								// LICENSE covers this Open WebUI notification identifier.
 								// Do not alter, remove, obscure, or replace it except as LICENSE permits:
 								// https://docs.openwebui.com/license.
@@ -423,8 +480,14 @@
 		}
 	};
 
-	const channelEventHandler = async (event) => {
-		console.log('channelEventHandler', event);
+	const channelEventHandler = async (event: {
+		channel_id: string;
+		created_at?: number;
+		channel?: ChannelSummary;
+		user?: { id: string };
+		data?: { type: string; data?: { user?: { id: string; name?: string }; content?: string } };
+	}) => {
+		if (!$config?.features?.enable_channels) return;
 		if (event.data?.type === 'typing') {
 			return;
 		}
@@ -438,7 +501,7 @@
 			if (res) {
 				await channels.set(
 					res.sort(
-						(a, b) =>
+						(a: ChannelSummary, b: ChannelSummary) =>
 							['', null, 'group', 'dm'].indexOf(a.type) - ['', null, 'group', 'dm'].indexOf(b.type)
 					)
 				);
@@ -481,7 +544,7 @@
 					if (res) {
 						await channels.set(
 							res.sort(
-								(a, b) =>
+								(a: ChannelSummary, b: ChannelSummary) =>
 									['', null, 'group', 'dm'].indexOf(a.type) -
 									['', null, 'group', 'dm'].indexOf(b.type)
 							)
@@ -494,12 +557,16 @@
 				const title = `${data?.user?.name}${event?.channel?.type !== 'dm' ? ` (#${event?.channel?.name})` : ''}`;
 
 				if ($isLastActiveTab) {
-					if ($settings?.notificationEnabled ?? false) {
+					if (
+						$settings?.notificationEnabled &&
+						'Notification' in window &&
+						Notification.permission === 'granted'
+					) {
 						// LICENSE covers this Open WebUI notification identifier.
 						// Do not alter, remove, obscure, or replace it except as LICENSE permits:
 						// https://docs.openwebui.com/license.
-						new Notification(`${title} / ${$WEBUI_NAME}`, {
-							body: data?.content,
+						new Notification($WEBUI_NAME, {
+							body: $i18n.t('Open the app to view the update.'),
 							icon: `${WEBUI_API_BASE_URL}/users/${data?.user?.id}/profile/image`
 						});
 					}
@@ -521,7 +588,7 @@
 	};
 
 	const TOKEN_EXPIRY_BUFFER = 60; // seconds
-	const resolveFetchUrl = (input) => {
+	const resolveFetchUrl = (input: RequestInfo | URL) => {
 		if (input instanceof Request) {
 			return new URL(input.url, window.location.origin);
 		}
@@ -529,7 +596,7 @@
 		return new URL(input, window.location.origin);
 	};
 
-	const resolveFetchHeaders = (input, init) => {
+	const resolveFetchHeaders = (input: RequestInfo | URL, init?: RequestInit) => {
 		if (init?.headers) {
 			return new Headers(init.headers);
 		}
@@ -541,7 +608,7 @@
 		return new Headers();
 	};
 
-	const isAuthenticatedBackendFetch = (input, init) => {
+	const isAuthenticatedBackendFetch = (input: RequestInfo | URL, init?: RequestInit) => {
 		try {
 			const requestUrl = resolveFetchUrl(input);
 			const backendOrigin = new URL(WEBUI_BASE_URL || '/', window.location.origin).origin;
@@ -564,12 +631,14 @@
 			clearInterval(tokenTimer);
 			tokenTimer = null;
 		}
-		user.set(null);
-		void userSignOut().catch(() => null).finally(() => location.replace('/auth'));
+		user.set(undefined);
+		void userSignOut()
+			.catch(() => null)
+			.finally(() => location.replace('/auth'));
 		toast.error($i18n.t('Session expired. Please sign in again.'));
 	};
 
-	const isCurrentSessionUnauthorized = async (originalFetch) => {
+	const isCurrentSessionUnauthorized = async (originalFetch: typeof window.fetch) => {
 		return originalFetch(`${WEBUI_API_BASE_URL}/auths/`, {
 			method: 'GET',
 			headers: {
@@ -596,7 +665,14 @@
 		}
 	};
 
-	onMount(async () => {
+	onMount(() =>
+		guardLocalNavigation(() => toast.info('External links are unavailable in offline mode.'))
+	);
+
+	onMount(() => {
+		let disposed = false;
+		let stopProgress: (() => void) | undefined;
+		let playGreeting: (() => void) | undefined;
 		startBrowserSession();
 		const checkTabSession = () => {
 			if (!browserSessionChanged()) return false;
@@ -610,8 +686,9 @@
 		};
 		window.addEventListener('storage', checkTabSession);
 		window.addEventListener('pageshow', checkTabSession);
-		const originalFetch = window.fetch.bind(window);
-		window.fetch = async (input, init) => {
+		const previousFetch = window.fetch;
+		const originalFetch = previousFetch.bind(window);
+		const localFetch: typeof window.fetch = async (input, init) => {
 			if (checkTabSession()) throw new DOMException('Session changed', 'AbortError');
 			const resource = new URL(input instanceof Request ? input.url : String(input), location.href);
 			if (resource.protocol !== 'data:' && resource.origin !== location.origin) {
@@ -632,21 +709,21 @@
 
 			return response;
 		};
-
+		window.fetch = localFetch;
 
 		let touchstartY = 0;
 
-		function isNavOrDescendant(el) {
+		function isNavOrDescendant(el: EventTarget | null) {
 			const nav = document.querySelector('nav'); // change selector if needed
-			return nav && (el === nav || nav.contains(el));
+			return el instanceof Node && nav?.contains(el);
 		}
 
-		const touchstartHandler = (e) => {
+		const touchstartHandler = (e: TouchEvent) => {
 			if (!isNavOrDescendant(e.target)) return;
 			touchstartY = e.touches[0].clientY;
 		};
 
-		const touchmoveHandler = (e) => {
+		const touchmoveHandler = (e: TouchEvent) => {
 			if (!isNavOrDescendant(e.target)) return;
 			const touchY = e.touches[0].clientY;
 			const touchDiff = touchY - touchstartY;
@@ -656,7 +733,7 @@
 			}
 		};
 
-		const touchendHandler = (e) => {
+		const touchendHandler = (e: TouchEvent) => {
 			if (!isNavOrDescendant(e.target)) return;
 			if (showRefresh) {
 				showRefresh = false;
@@ -732,7 +809,11 @@
 		};
 		window.addEventListener('resize', onResize);
 
-		user.subscribe(async (value) => {
+		const unsubscribe = user.subscribe((value) => {
+			if (tokenTimer) {
+				clearInterval(tokenTimer);
+				tokenTimer = null;
+			}
 			if (value) {
 				$socket?.off('events', chatEventHandler);
 				$socket?.off('events:channel', channelEventHandler);
@@ -741,9 +822,6 @@
 				$socket?.on('events:channel', channelEventHandler);
 
 				// Set up the token expiry check
-				if (tokenTimer) {
-					clearInterval(tokenTimer);
-				}
 				tokenTimer = setInterval(checkTokenExpiry, 15000);
 			} else {
 				$socket?.off('events', chatEventHandler);
@@ -751,113 +829,125 @@
 			}
 		});
 
-		let backendConfig = null;
-		try {
-			backendConfig = await getBackendConfig();
-			console.log('Backend config:', backendConfig);
-		} catch (error) {
-			if (error?.authRedirect) {
-				// Forward-auth proxy is redirecting to an external login page.
-				// Full-page navigation lets the browser follow the redirect natively.
-				window.location.href = '/';
-				return;
+		const initialize = async () => {
+			let backendConfig = null;
+			try {
+				backendConfig = await getBackendConfig();
+			} catch (error) {
+				if (error && typeof error === 'object' && 'authRedirect' in error && error.authRedirect) {
+					// Forward-auth proxy is redirecting to an external login page.
+					// Full-page navigation lets the browser follow the redirect natively.
+					window.location.href = '/';
+					return;
+				}
+				console.error('Error loading backend config:', error);
 			}
-			console.error('Error loading backend config:', error);
-		}
-		// Initialize i18n even if we didn't get a backend config,
-		// so `/error` can show something that's not `undefined`.
+			// Initialize i18n even if we didn't get a backend config,
+			// so `/error` can show something that's not `undefined`.
 
-		initI18n(localStorage?.locale);
-		if (!localStorage.locale) {
-			const languages = await getLanguages();
-			const browserLanguages = navigator.languages
-				? navigator.languages
-				: [navigator.language || navigator.userLanguage];
-			const lang = backendConfig?.default_locale
-				? backendConfig.default_locale
-				: bestMatchingLanguage(languages, browserLanguages, 'en-US');
-			changeLanguage(lang);
-			dayjs.locale(lang);
-		}
+			if (disposed) return;
+			initI18n(localStorage?.locale);
+			if (!localStorage.locale) {
+				const languages = await getLanguages();
+				const browserLanguages = navigator.languages ? navigator.languages : [navigator.language];
+				const lang = backendConfig?.default_locale
+					? backendConfig.default_locale
+					: bestMatchingLanguage(languages, browserLanguages, 'en-US');
+				changeLanguage(lang);
+				dayjs.locale(lang);
+			}
 
-		if (backendConfig) {
-			// Save Backend Status to Store
-			await config.set(backendConfig);
-			// LICENSE covers this Open WebUI branding surface, including name, logo,
-			// visual, textual, symbolic identifiers, metadata, and surrounding UI.
-			// Do not alter, remove, obscure, or replace it except as LICENSE permits:
-			// https://docs.openwebui.com/license.
-			await WEBUI_NAME.set(backendConfig.name);
+			if (disposed) return;
+			if (backendConfig) {
+				// Save Backend Status to Store
+				await config.set(backendConfig);
+				// LICENSE covers this Open WebUI branding surface, including name, logo,
+				// visual, textual, symbolic identifiers, metadata, and surrounding UI.
+				// Do not alter, remove, obscure, or replace it except as LICENSE permits:
+				// https://docs.openwebui.com/license.
+				await WEBUI_NAME.set(backendConfig.name);
 
-			if ($config) {
-				await setupSocket($config.features?.enable_websocket ?? true);
+				if ($config) {
+					await setupSocket($config.features?.enable_websocket ?? true);
 
-				if (localStorage.token) {
-					// Get Session User Info
-					const sessionUser = await getSessionUser(localStorage.token).catch((error) => {
-						toast.error(`${error}`);
-						return null;
-					});
+					if (localStorage.token) {
+						// Get Session User Info
+						const sessionUser = await getSessionUser(localStorage.token).catch((error) => {
+							toast.error(`${error}`);
+							return null;
+						});
 
-					if (sessionUser) {
-						await user.set(sessionUser);
-						if (['user', 'admin'].includes(sessionUser.role)) $socket?.connect();
-						try {
-							await config.set(await getBackendConfig());
-						} catch (error) {
-							console.error('Error refreshing backend config:', error);
+						if (disposed) return;
+						if (sessionUser) {
+							await user.set(sessionUser);
+							if (['user', 'admin'].includes(sessionUser.role)) $socket?.connect();
+							try {
+								await config.set(await getBackendConfig());
+							} catch (error) {
+								console.error('Error refreshing backend config:', error);
+							}
+
+							// Keep user timezone in sync on every app load/refresh
+							const timezone = getUserTimezone();
+							if (timezone) {
+								updateUserTimezone(localStorage.token, timezone);
+							}
+						} else {
+							setBrowserLogin(null);
+							await user.set(undefined);
 						}
-
-						// Keep user timezone in sync on every app load/refresh
-						const timezone = getUserTimezone();
-						if (timezone) {
-							updateUserTimezone(localStorage.token, timezone);
-						}
-
-					} else {
-						setBrowserLogin(null);
-						await user.set(null);
 					}
 				}
+			} else {
+				// Redirect to /error when Backend Not Detected
+				await goto(`/error`);
 			}
-		} else {
-			// Redirect to /error when Backend Not Detected
-			await goto(`/error`);
-		}
 
-		await tick();
+			await tick();
+			if (disposed) return;
 
-		if (
-			document.documentElement.classList.contains('her') &&
-			document.getElementById('progress-bar')
-		) {
-			loadingProgress.subscribe((value) => {
-				const progressBar = document.getElementById('progress-bar');
+			if (
+				document.documentElement.classList.contains('her') &&
+				document.getElementById('progress-bar')
+			) {
+				stopProgress = loadingProgress.subscribe((value) => {
+					const progressBar = document.getElementById('progress-bar');
 
-				if (progressBar) {
-					progressBar.style.width = `${value}%`;
-				}
-			});
+					if (progressBar) {
+						progressBar.style.width = `${value}%`;
+					}
+				});
 
-			await loadingProgress.set(100);
+				await loadingProgress.set(100);
+				if (disposed) return;
 
-			document.getElementById('splash-screen')?.remove();
+				document.getElementById('splash-screen')?.remove();
 
-			const audio = new Audio(`/audio/greeting.mp3`);
-			const playAudio = () => {
-				audio.play();
-				document.removeEventListener('click', playAudio);
-			};
+				const audio = new Audio(`/audio/greeting.mp3`);
+				playGreeting = () => void audio.play().catch(() => {});
+				document.addEventListener('click', playGreeting, { once: true });
 
-			document.addEventListener('click', playAudio);
-
-			loaded = true;
-		} else {
-			document.getElementById('splash-screen')?.remove();
-			loaded = true;
-		}
+				loaded = true;
+			} else {
+				document.getElementById('splash-screen')?.remove();
+				loaded = true;
+			}
+		};
+		void initialize().catch(() => {
+			if (!disposed) void goto('/error');
+		});
 
 		return () => {
+			disposed = true;
+			unsubscribe();
+			stopProgress?.();
+			if (playGreeting) document.removeEventListener('click', playGreeting);
+			if (tokenTimer) clearInterval(tokenTimer);
+			if (heartbeatInterval) clearInterval(heartbeatInterval);
+			clearDisconnectToastTimer();
+			$socket?.removeAllListeners();
+			$socket?.disconnect();
+			if (window.fetch === localFetch) window.fetch = previousFetch;
 			window.removeEventListener('resize', onResize);
 			document.removeEventListener('touchstart', touchstartHandler);
 			document.removeEventListener('touchmove', touchmoveHandler);

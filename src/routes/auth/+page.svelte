@@ -33,7 +33,7 @@
 
 	let mode = $config?.features.enable_ldap ? 'ldap' : 'signin';
 
-	let form = null;
+	let form: string | null = null;
 
 	let name = '';
 	let email = '';
@@ -245,7 +245,7 @@
 										<div class="mt-1 text-xs font-normal text-gray-600 dark:text-gray-500">
 											ⓘ {$WEBUI_NAME}
 											{$i18n.t(
-												'does not make any external connections, and your data stays securely on your locally hosted server.'
+												'stores chats and uploads on this server. Keep the host and browsers on a protected network.'
 											)}
 										</div>
 									{/if}
@@ -318,8 +318,10 @@
 												name="password"
 												screenReader={true}
 												required
-												aria-required="true"
 											/>
+											{#if mode === 'signup'}
+												<p class="mt-1 text-xs text-gray-500 dark:text-gray-400">Use 12 to 128 characters.</p>
+											{/if}
 										</div>
 
 										{#if mode === 'signup' && $config?.features?.enable_signup_password_confirmation}
@@ -567,7 +569,10 @@
 						{#if $config?.metadata?.login_footer}
 							<div class="max-w-3xl mx-auto">
 								<div class="mt-2 text-[0.7rem] text-gray-500 dark:text-gray-400 marked">
-									{@html DOMPurify.sanitize(marked($config?.metadata?.login_footer))}
+									{@html DOMPurify.sanitize(marked($config.metadata.login_footer, { async: false }), {
+										ALLOWED_TAGS: ['p', 'br', 'b', 'strong', 'em', 'code'],
+										ALLOWED_ATTR: []
+									})}
 								</div>
 							</div>
 						{/if}
