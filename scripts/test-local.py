@@ -857,7 +857,14 @@ def browser_python(page, base):
     # the model obeying a code-format instruction.
     fence = chr(96) * 3
     code = """from pathlib import Path
-total = 6 * 7
+inputs = list(Path('/mnt/uploads').glob('*.csv'))
+total=6*7
+if inputs:
+    values = inputs[0].read_text().splitlines()[-1]
+    if values == 'wait':
+        while True:
+            pass
+    total = sum(int(n) for n in values.split(','))
 Path('/mnt/output/total.txt').write_text(str(total))
 print("Sandbox result", total)"""
     now = int(time.time())
@@ -902,6 +909,25 @@ print("Sandbox result", total)"""
         },
     )
     assert chat.ok, chat.status
+    # Only synthetic values are used here. Look at HTTP and socket messages without logging bodies.
+    filename = 'browser-only-b951.csv'
+    marker = 'selected-only-d73a'
+    unexpected = []
+
+    def check_transmission(payload):
+        payload = payload.encode() if isinstance(payload, str) else (payload or b'')
+        if filename.encode() in payload or marker.encode() in payload:
+            unexpected.append('input')
+
+    def check_http(request):
+        check_transmission(request.url)
+        check_transmission(request.post_data_buffer)
+
+    def watch_socket(ws):
+        ws.on('framesent', check_transmission)
+
+    page.on('request', check_http)
+    page.on('websocket', watch_socket)
     page.goto(base + '/c/' + chat.json()['id'], wait_until='domcontentloaded')
     page.get_by_text('External example', exact=True).first.wait_for()
     assert not page.locator('a[href*="outside.invalid"]').count()
@@ -917,6 +943,40 @@ print("Sandbox result", total)"""
         page.get_by_role('link', name='Download total.txt').first.click()
     assert download.value.path().read_bytes() == b'42'
     print('PASS chat Run button, sandbox stdout and a downloadable output file')
+    packages = json.loads((ROOT / 'build/pyodide/offline.json').read_text())['packages']
+    if 'black' in packages:
+        editor = page.locator('.language-python .cm-content').first
+        editor.press('Control+Shift+f')
+        page.get_by_text('Code formatted successfully', exact=True).first.wait_for(timeout=40000)
+        assert 'total = 6 * 7' in editor.inner_text()
+        print('PASS local Python formatting in the focused browser editor')
+    picker = page.locator('input[aria-label="Python input files"]').first
+    run = page.locator('button.run-code-button').first
+    remove = page.get_by_role('button', name='Remove ' + filename)
+    source = {'name': filename, 'mimeType': 'text/csv', 'buffer': (marker + '\n13,34').encode()}
+    picker.set_input_files(source)
+    remove.wait_for()
+    picker.set_input_files(source)
+    page.get_by_text('Use different names for each file.').wait_for()
+    run.click()
+    page.get_by_text('Sandbox result 47', exact=True).first.wait_for(timeout=40000)
+    with page.expect_download() as updated:
+        page.get_by_role('link', name='Download total.txt').first.click()
+    assert updated.value.path().read_bytes() == b'47'
+    remove.click()
+    picker.set_input_files({**source, 'buffer': b'wait'})
+    run.click()
+    page.locator('iframe[title="Local Python sandbox"]').wait_for(state='attached')
+    page.get_by_role('button', name='Stop Python').click()
+    page.get_by_text('Python stopped.', exact=True).first.wait_for()
+    page.locator('iframe[title="Local Python sandbox"]').wait_for(state='detached')
+    remove.click()
+    run.click()
+    page.get_by_text('Sandbox result 42', exact=True).first.wait_for(timeout=40000)
+    assert not unexpected, 'Local-only Python input appeared in an outgoing message'
+    page.remove_listener('request', check_http)
+    page.remove_listener('websocket', watch_socket)
+    print('PASS browser-only CSV, duplicate handling, Stop, removal and clean rerun')
 
 
 def test_browser(base, root):

@@ -150,6 +150,10 @@ print(result)
         output = run('print(1)', ['not-installed'])
         assert 'not staged' in output['stderr'], output
         packages = json.loads((STATIC / 'pyodide/offline.json').read_text())['packages']
+        if 'black' in packages:
+            output = run('import black\nblack.format_str("x=1", mode=black.Mode())', ['black'])
+            assert output.get('result', '').strip() == 'x = 1', output
+            print('PASS local Black code formatting')
         if 'numpy' in packages:
             damaged = '/pyodide/' + packages['numpy']['file_name']
             assert 'checksum mismatch' in run('import numpy', ['numpy'])['stderr']
@@ -165,6 +169,20 @@ print(result)
             output = run('plt.plot([1, 2, 3])\nplt.show()', ['matplotlib'])
             assert 'data:image/png;base64,' in output['stdout'], output.get('stderr', '')[:350]
             print('PASS optional local plotting')
+        replies = page.evaluate("""() => new Promise(resolve => {
+            const results = {};
+            host.onmessage = ({data}) => {
+                results[data.id] = data.stderr;
+                if (Object.keys(results).length === 2) resolve(results);
+            };
+            host.postMessage({id: 'active', code: 'while True: pass'});
+            host.postMessage({id: 'other', type: 'cancel'});
+            host.postMessage({id: 'waiting', code: 'print(7)'});
+            host.postMessage({id: 'active', type: 'cancel'});
+        })""")
+        assert replies == {'waiting': 'A local calculation is already running.', 'active': 'Python stopped.'}, replies
+        assert run('7 * 6')['result'] == '42'
+        print('PASS one active calculation, scoped cancellation and immediate rerun')
         output = run('while True: pass')
         assert 'stopped after' in output['stderr'], output
         assert run('0')['result'] == '0'

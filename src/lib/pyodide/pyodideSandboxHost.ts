@@ -17,7 +17,7 @@ type RuntimeManifest = {
 	info: Record<string, unknown>;
 	packages: Record<string, Wheel>;
 };
-const MAX_FILES = 100;
+export const MAX_FILES = 100;
 const MAX_CODE = 256 * 1024;
 const MAX_OUTPUT = 2 * 1024 * 1024;
 export const MAX_INPUT = 20 * 1024 * 1024;
@@ -71,7 +71,7 @@ export class PyodideSandboxHost extends EventTarget {
 		['/mnt', null],
 		['/mnt/uploads', null]
 	]);
-	private active: (() => void) | null = null;
+	private active: { id: string; stop: () => void; cancel: () => void } | null = null;
 	private closed = false;
 
 	private reply(data: object) {
@@ -137,7 +137,9 @@ export class PyodideSandboxHost extends EventTarget {
 		// Match Worker semantics. Some callers register listeners after posting.
 		queueMicrotask(() => {
 			if (this.closed) return;
-			if (job.type?.startsWith('fs:')) {
+			if (job.type === 'cancel') {
+				if (this.active?.id === job.id) this.active.cancel();
+			} else if (job.type?.startsWith('fs:')) {
 				try {
 					this.reply({ id: job.id, type: job.type, ...this.files(job) });
 				} catch (err) {
@@ -171,7 +173,7 @@ export class PyodideSandboxHost extends EventTarget {
 			this.reply({ id: job.id, stderr });
 		};
 		const timeout = setTimeout(() => fail('Python stopped after 30 seconds.'), 30000);
-		this.active = stop;
+		this.active = { id: job.id, stop, cancel: () => fail('Python stopped.') };
 		try {
 			if (typeof job.code !== 'string' || job.code.length > MAX_CODE)
 				throw new Error('Python code must be at most 262,144 characters.');
@@ -216,7 +218,7 @@ export class PyodideSandboxHost extends EventTarget {
 
 	terminate() {
 		this.closed = true;
-		this.active?.();
+		this.active?.stop();
 		this.inputs.clear();
 		this.onmessage = null;
 		this.onerror = null;

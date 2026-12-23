@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onMount, onDestroy, tick } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { MAX_INPUT } from '$lib/pyodide/pyodideSandboxHost';
+	import { MAX_FILES, MAX_INPUT } from '$lib/pyodide/pyodideSandboxHost';
 	import { pyodideWorker } from '$lib/stores';
 	import { createPyodideWorker } from '$lib/pyodide/createPyodideWorker';
 	import type { FileEntry } from '$lib/apis/terminal';
@@ -290,7 +290,7 @@
 
 	const uploadFiles = async (fileList: File[]) => {
 		const payloads: { name: string; data: ArrayBuffer }[] = [];
-		if (fileList.length > 100 || fileList.reduce((sum, file) => sum + file.size, 0) > MAX_INPUT) {
+		if (fileList.length > MAX_FILES || fileList.reduce((sum, file) => sum + file.size, 0) > MAX_INPUT) {
 			toast.error('Python accepts up to 100 items and 20 MiB of input.');
 			return;
 		}

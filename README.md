@@ -26,7 +26,7 @@ For a new installation, [prepare the offline files and models](docs/OFFLINE.md#p
 | Share a server | Create accounts in **Admin Panel → Users**. Use **Local models → Access** for people or groups. **All users** includes every signed-in account. Follow the [LAN setup](docs/OFFLINE.md#serve-a-private-network) before connecting other devices. |
 | Review a scan | Choose **Scan text (OCR)** in the attachment menu. Correct the text and attach it, or send an image to a local vision model. |
 | Search internal files | Attach a document or an authorized knowledge collection. Check the cited passage before using the answer. This needs a local embedding model. |
-| Run Python | Review a Python code block and choose **Run**. The browser uses the bundled Pyodide runtime. Additional packages must be staged locally. |
+| Run Python | Review the code, optionally choose **Add local files**, then click **Run**. Use **Stop** to cancel a calculation. Files added at the code block stay in the browser. Additional packages must be staged locally. |
 | Produce a file | Choose **Download response** on an assistant message to export Word, Excel or PowerPoint. Check results before approving or distributing them. |
 
 ## Operating limits

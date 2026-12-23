@@ -17,9 +17,7 @@
 
 	import { createPyodideWorker } from '$lib/pyodide/createPyodideWorker';
 
-	import { formatPythonCode } from '$lib/apis/utils';
 	import { toast } from 'svelte-sonner';
-	import { user } from '$lib/stores';
 
 	const dispatch = createEventDispatcher();
 	const i18n = getContext('i18n');
@@ -29,11 +27,11 @@
 	export let className = 'text-sm';
 
 	export let onSave = () => {};
-	export let onChange = () => {};
+	export let onChange = (value: string) => {};
 
 	let _value = '';
 
-	$: if (value) {
+	$: if (typeof value === 'string') {
 		updateValue();
 	}
 
@@ -94,7 +92,7 @@
 		return await language?.load();
 	};
 
-	let pyodideWorkerInstance = null;
+	let pyodideWorkerInstance: Worker | null = null;
 
 	const getPyodideWorker = () => {
 		if (!pyodideWorkerInstance) {
@@ -106,26 +104,25 @@
 	// Generate unique IDs for requests
 	let _formatReqId = 0;
 
-	const formatPythonCodePyodide = (code) => {
-		return new Promise((resolve, reject) => {
+	const formatPythonCodePyodide = (code: string) => {
+		return new Promise<{ code: string }>((resolve, reject) => {
 			const id = `format-${++_formatReqId}`;
-			let timeout;
+			let timeout: ReturnType<typeof setTimeout>;
 			const worker = getPyodideWorker();
 
-			const startTag = `--||CODE-START-${id}||--`;
-			const endTag = `--||CODE-END-${id}||--`;
-
-			const script = `
-import black
-print("${startTag}")
-print(black.format_str("""${code.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/"/g, '\\"')}""", mode=black.Mode()))
-print("${endTag}")
-`;
+			// Give the formatter input as bytes. The submitted text is never run as code.
+			const script = [
+				'import black',
+				'from pathlib import Path',
+				"source = Path('/mnt/uploads/format.py').read_text(encoding='utf-8')",
+				'black.format_str(source, mode=black.Mode())'
+			].join('\n');
+			const files = [{ name: 'format.py', data: new TextEncoder().encode(code).buffer }];
 
 			const packages = ['black'];
 
-			function handleMessage(event) {
-				const { id: eventId, stdout, stderr } = event.data;
+			function handleMessage(event: MessageEvent) {
+				const { id: eventId, result, stderr } = event.data;
 				if (eventId !== id) return; // Only handle our message
 				clearTimeout(timeout);
 				worker.removeEventListener('message', handleMessage);
@@ -134,25 +131,13 @@ print("${endTag}")
 				if (stderr) {
 					reject(stderr);
 				} else {
-					function extractBetweenDelimiters(stdout, start, end) {
-						console.log('stdout', stdout);
-						const startIdx = stdout.indexOf(start);
-						const endIdx = stdout.indexOf(end, startIdx + start.length);
-						if (startIdx === -1 || endIdx === -1) return null;
-						return stdout.slice(startIdx + start.length, endIdx).trim();
-					}
-
-					const formatted = extractBetweenDelimiters(
-						stdout && typeof stdout === 'string' ? stdout : '',
-						startTag,
-						endTag
-					);
-
-					resolve({ code: formatted });
+					if (typeof result !== 'string' || result.length >= 2 * 1024 * 1024)
+						reject('The formatted code exceeds the browser output limit.');
+					else resolve({ code: result });
 				}
 			}
 
-			function handleError(event) {
+			function handleError(event: ErrorEvent) {
 				clearTimeout(timeout);
 				worker.removeEventListener('message', handleMessage);
 				worker.removeEventListener('error', handleError);
@@ -163,7 +148,7 @@ print("${endTag}")
 			worker.addEventListener('error', handleError);
 
 			// Send to worker
-			worker.postMessage({ id, code: script, packages });
+			worker.postMessage({ id, code: script, files, packages });
 
 			// Timeout
 			timeout = setTimeout(() => {
@@ -180,15 +165,12 @@ print("${endTag}")
 
 	export const formatPythonCodeHandler = async () => {
 		if (codeEditor) {
-			const res = await (
-				$user?.role === 'admin'
-					? formatPythonCode(localStorage.token, _value)
-					: formatPythonCodePyodide(_value)
-			).catch((error) => {
+			const original = _value;
+			const res = await formatPythonCodePyodide(original).catch((error) => {
 				toast.error(`${error}`);
 				return null;
 			});
-			if (res && res.code) {
+			if (res?.code && codeEditor && original === _value) {
 				const formattedCode = res.code;
 				codeEditor.dispatch({
 					changes: [{ from: 0, to: codeEditor.state.doc.length, insert: formattedCode }]
@@ -265,7 +247,7 @@ print("${endTag}")
 				if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
 					const _isDarkMode = document.documentElement.classList.contains('dark');
 
-					if (_isDarkMode !== isDarkMode) {
+					if (codeEditor && _isDarkMode !== isDarkMode) {
 						isDarkMode = _isDarkMode;
 						if (_isDarkMode) {
 							codeEditor.dispatch({
@@ -273,7 +255,7 @@ print("${endTag}")
 							});
 						} else {
 							codeEditor.dispatch({
-								effects: editorTheme.reconfigure()
+								effects: editorTheme.reconfigure([])
 							});
 						}
 					}
@@ -286,7 +268,8 @@ print("${endTag}")
 			attributeFilter: ['class']
 		});
 
-		const keydownHandler = async (e) => {
+		const keydownHandler = async (e: KeyboardEvent) => {
+			if (!codeEditor?.hasFocus) return;
 			if ((e.ctrlKey || e.metaKey) && e.key === 's') {
 				e.preventDefault();
 
@@ -294,7 +277,12 @@ print("${endTag}")
 			}
 
 			// Format code when Ctrl + Shift + F is pressed
-			if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'f') {
+			if (
+				(e.ctrlKey || e.metaKey) &&
+				e.shiftKey &&
+				e.key.toLowerCase() === 'f' &&
+				['python', 'py'].includes(lang.toLowerCase())
+			) {
 				e.preventDefault();
 				await formatPythonCodeHandler();
 			}
