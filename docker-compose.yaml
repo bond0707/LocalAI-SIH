@@ -1,5 +1,8 @@
 # Stage the three images and model directory before starting on the offline host.
 # The model and application share only a loopback network namespace.
+# Use a separate project and volumes when upgrading from older checkouts.
+name: localai-offline
+
 x-restricted: &restricted
   restart: unless-stopped
   pull_policy: never

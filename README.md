@@ -23,7 +23,7 @@ For a new installation, [prepare the offline files and models](docs/OFFLINE.md#p
 | --- | --- |
 | Chat | Choose **Auto** or a specific installed model. Responses stream into private chat history. |
 | Control memory | Open **Local models**. Administrators can load or unload weights. The default idle timeout is two minutes. |
-| Share a server | Create accounts in **Admin Panel → Users**. Grant selected models to **All users**. Follow the [LAN setup](docs/OFFLINE.md#serve-a-private-network) before connecting other devices. |
+| Share a server | Create accounts in **Admin Panel → Users**. Use **Local models → Access** for people or groups. **All users** includes every signed-in account. Follow the [LAN setup](docs/OFFLINE.md#serve-a-private-network) before connecting other devices. |
 | Review a scan | Choose **Scan text (OCR)** in the attachment menu. Correct the text and attach it, or send an image to a local vision model. |
 | Search internal files | Attach a document or an authorized knowledge collection. Check the cited passage before using the answer. This needs a local embedding model. |
 | Run Python | Review a Python code block and choose **Run**. The browser uses the bundled Pyodide runtime. Additional packages must be staged locally. |

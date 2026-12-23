@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import ModelRecipients from './ModelRecipients.svelte';
 	import { toast } from 'svelte-sonner';
 	import { models, user } from '$lib/stores';
 	import { getModels, loadModel, unloadModel } from '$lib/apis';
@@ -9,6 +10,7 @@
 	import XMark from '$lib/components/icons/XMark.svelte';
 	import Refresh from '$lib/components/icons/Refresh.svelte';
 
+	type Recipient = { type: 'user' | 'group'; id: string };
 	type LocalModel = {
 		id: string;
 		name: string;
@@ -20,6 +22,7 @@
 		capabilities: string[];
 		shared?: boolean;
 		can_share?: boolean;
+		recipients?: Recipient[];
 	};
 	type Status = {
 		models: LocalModel[];
@@ -39,6 +42,7 @@
 	let status: Status | null = null;
 	let error = '';
 	let changing = '';
+	let editing = '';
 	let fetching = false;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let now = Date.now() / 1000;
@@ -88,16 +92,23 @@
 		show = false;
 	}
 
-	async function change(model: Pick<LocalModel, 'id' | 'loaded' | 'shared'>, sharing = false) {
+	async function change(
+		model: Pick<LocalModel, 'id' | 'loaded' | 'shared'>,
+		grant?: { target: Recipient | 'all'; shared: boolean }
+	) {
 		if (changing || !admin) return;
 		changing = model.id;
 		try {
-			if (sharing) {
-				await localRequest('share', { model: model.id, shared: !model.shared });
+			if (grant) {
+				await localRequest('share', { model: model.id, ...grant });
 				toast.success(
-					model.shared
-						? 'Removed the All users grant. Specific grants remain.'
-						: 'Shared with signed-in users.'
+					grant.target === 'all'
+						? grant.shared
+							? 'Shared with all signed-in users.'
+							: 'Removed the All users grant. Specific grants remain.'
+						: grant.shared
+							? 'Model access granted.'
+							: 'Grant removed. Other access still applies.'
 				);
 			} else {
 				const action = model.loaded ? unloadModel : loadModel;
@@ -117,7 +128,10 @@
 
 	function watchVisibility(visible: boolean) {
 		clearInterval(timer);
-		if (!visible) return;
+		if (!visible) {
+			editing = '';
+			return;
+		}
 		refresh(true);
 		timer = setInterval(() => {
 			if (!changing && document.visibilityState === 'visible') refresh();
@@ -317,10 +331,20 @@
 											aria-label={'Share ' + model.id + ' with all signed-in users'}
 											checked={model.shared}
 											disabled={!!changing || fetching}
-											on:change={() => change(model, true)}
+											on:change={() => change(model, { target: 'all', shared: !model.shared })}
 										/>
 										All users
 									</label>
+									<button
+										type="button"
+										class="rounded-lg px-1.5 py-1 text-xs font-medium hover:bg-gray-100 dark:hover:bg-gray-800"
+										aria-label={'Manage access for ' + model.id}
+										aria-expanded={editing === model.id}
+										on:click={() => (editing = editing === model.id ? '' : model.id)}
+										>Access{model.recipients?.length
+											? ' (' + model.recipients.length + ')'
+											: ''}</button
+									>
 								{/if}
 								<button
 									class="flex h-8 w-[4.7rem] items-center justify-center rounded-xl border border-gray-200 text-xs font-medium hover:bg-gray-100 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
@@ -335,14 +359,22 @@
 							</div>
 						{/if}
 					</div>
+					{#if admin && model.can_share && editing === model.id}
+						<ModelRecipients
+							recipients={model.recipients ?? []}
+							shared={!!model.shared}
+							busy={!!changing || fetching}
+							onChange={(target, shared) => change(model, { target, shared })}
+						/>
+					{/if}
 				{/each}
 			</div>
 			<footer
 				class="border-t border-gray-100 px-5 py-4 text-xs leading-relaxed text-gray-500 dark:border-gray-800 dark:text-gray-400"
 			>
 				{#if admin}
-					“All users” grants model access to every signed-in user. Chats and files stay private.
-					Memory controls affect everyone and are available when idle.
+					Use Access for people and groups, or All users for everyone signed in. Chats and files
+					stay private. Memory controls affect everyone and are available when idle.
 				{:else}
 					Select a model to use it for the next message. The server loads it on demand.
 				{/if}

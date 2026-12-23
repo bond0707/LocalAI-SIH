@@ -70,7 +70,7 @@ For an operator-managed Ollama instance set `LOCALAI_MANAGE_OLLAMA=false` and us
 ## Serve a private network
 
 1. Complete local setup, create the administrator and stop the application. Under **Admin Panel → Users**, add a separate account with role **User** for each person. Give passwords to their owners through an approved private channel. Users can change their own password.
-2. In **Local models**, choose **All users** only for the models available to every verified account. Removing that grant preserves individual and group permissions. An unshared model is hidden from ordinary users by default. The model remains on the server.
+2. As the model owner, open **Local models → Access**. Search for a person or group, then choose **Grant**. Changes apply immediately to subsequent requests. Group grants include future group members. For every verified account, use **All users**. To restrict access, clear **All users** and revoke any applicable individual or group grants. These grants are independent. Users can refresh the model list to see changes. Weights stay on the server.
 3. Have the internal DNS or managed hosts file resolve `chat.intra` to the server's private address. Install the trusted internal CA on each client. Use a certificate whose subject alternative name includes this host. Store the private key with restricted permissions, outside `build/` and all static folders.
 4. Configure the server's private `.env`. Use the same hostname, scheme and port everywhere.
 
@@ -102,6 +102,10 @@ Select a model to use it on the next message, or have an administrator preload i
 **Auto** chooses from models the current user can run. It considers image support, coding and reasoning cues, then favors an already loaded suitable model and smaller on-disk weights. These are heuristics. Select a specific model for reproducible tasks. Stage additional reviewed local manifests and blobs while the runner is stopped, restart and refresh the list. Cloud aliases and embedding-only models are excluded from chat.
 
 ## Docker on a single workstation
+
+Before starting Docker, isolate the host and check legacy service restart policies. Old containers can automatically reopen web, database, document or vector service ports on every network interface. Stop unwanted services before reconnecting any LAN. Do not remove existing volumes.
+
+The default Compose project is `localai-offline`. It starts with its own private data volume. Check `docker compose config --volumes` and `docker compose ls -a` before a migration. If an earlier install used a different project name, preserve that volume, take an offline backup and test recovery in a separate installation. Avoid overriding `COMPOSE_PROJECT_NAME` with an old stack name.
 
 Use a recent Linux container engine with Compose supporting `start_interval` and build targets. This configuration publishes **only** `127.0.0.1:3000`. Use the native HTTPS launcher for a multi-device LAN. Docker Desktop on a Mac may use CPU inference while native Ollama can use Metal.
 

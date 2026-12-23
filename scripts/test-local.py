@@ -595,6 +595,50 @@ def test_permissions(admin, member):
     saved['features']['code_interpreter'] = True
     expect(admin.post(path, json=saved))
     print('PASS saved and effective group permissions, local grants and revocation')
+    return uid, created['id']
+
+
+def test_model_access(admin, member, uid, gid):
+    share = '/api/models/share'
+    group = {'type': 'group', 'id': gid}
+    account = {'type': 'user', 'id': uid}
+
+    def grant(target, shared=True, code=200):
+        return expect(admin.post(share, json={'model': CHAT, 'shared': shared, 'target': target}), code)
+
+    def visible():
+        models = expect(member.get('/api/models'))['data']
+        for model in models:
+            info = model.get('info', {})
+            assert not info.get('access_grants') and not info.get('params')
+        return {m['id'] for m in models}
+
+    for invalid, code in (
+        (None, 422),
+        ({'type': 'group', 'id': '*'}, 422),
+        ({'type': 'group', 'id': 'missing'}, 404),
+        ({'type': 'user', 'id': 'missing'}, 400),
+    ):
+        grant(invalid, code=code)
+    expect(admin.post(share, json={'model': CHAT, 'shared': True, 'targets': [group]}), 422)
+    assert not visible()
+    assert member.post(share, json={'model': CHAT, 'shared': True, 'target': group}).status_code in {401, 403}
+    grant(group)
+    assert visible() == {'local-auto', CHAT}
+    entry = next(m for m in expect(admin.get('/api/models/local'))['models'] if m['id'] == CHAT)
+    assert entry['recipients'] == [group] and not entry['shared']
+    assert all('recipients' not in m for m in expect(member.get('/api/models/local'))['models'])
+    detail = expect(member.get('/api/v1/models/model', params={'id': CHAT}))
+    assert not detail.get('access_grants')
+    grant('all')
+    grant('all', False)
+    assert CHAT in visible()
+    grant(account)
+    grant(group, False)
+    assert CHAT in visible()
+    grant(account, False)
+    assert not visible()
+    print('PASS private model access by account and group, separate all-users grant and live revocation')
 
 
 def test_api(base, vision=None):
@@ -646,7 +690,8 @@ def test_api(base, vision=None):
             expect(admin.get(path), 403)
         print('PASS first-admin bootstrap, closed signup, authenticated users, origin and API restrictions')
 
-        test_permissions(admin, member)
+        uid, gid = test_permissions(admin, member)
+        test_model_access(admin, member, uid, gid)
         models = expect(admin.get('/api/models'))['data']
         ids = [m['id'] for m in models]
         assert CHAT in ids and 'local-auto' in ids and not any('embed' in name for name in ids), ids
@@ -911,6 +956,29 @@ def test_browser(base, root):
             row.wait_for()
             page.wait_for_timeout(300)
             screenshot('local-models')
+            access = page.get_by_role('button', name='Manage access for ' + CHAT, exact=True)
+            access.click()
+            find = page.get_by_role('searchbox', name='Find an account or group')
+            find.wait_for()
+            for name in ('Local operators', 'Test Member'):
+                find.fill(name)
+                grant = page.get_by_role('button', name='Grant access to ' + name, exact=True)
+                revoke = page.get_by_role('button', name='Revoke access for ' + name, exact=True)
+                grant.click()
+                revoke.wait_for()
+                assert not row.is_checked()
+                if name == 'Local operators':
+                    find.clear()
+                    screenshot('model-access')
+                    page.set_viewport_size({'width': 390, 'height': 820})
+                    revoke.scroll_into_view_if_needed()
+                    assert page.locator('.modal:visible').evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+                    screenshot('mobile-access')
+                    page.set_viewport_size({'width': 1366, 'height': 840})
+                revoke.click()
+                grant.wait_for()
+            access.click()
+            print('PASS account and group model access controls, search, mobile layout and live revocation')
             checks = page.locator('summary').filter(has_text='Server checks')
             checks.click()
             page.get_by_text('Python connections since startup', exact=False).first.wait_for()
@@ -994,6 +1062,7 @@ def test_browser(base, root):
             assert modal.locator('button[aria-pressed="true"]').first.inner_text().startswith('Auto')
             assert modal.locator('button[aria-pressed]').count() == 2
             assert not modal.get_by_role('checkbox').count()
+            assert not modal.get_by_role('button', name=re.compile('^Manage access for ')).count()
             assert not modal.get_by_text('Server checks', exact=True).count()
             assert not modal.get_by_role('button', name=re.compile('^(Un)?[Ll]oad ')).count()
             screenshot('member-models')

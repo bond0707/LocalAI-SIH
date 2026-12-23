@@ -198,6 +198,9 @@ async def get_models(
         # callers, mirroring the per-id endpoint.
         if not write_access:
             data['params'] = {}
+            data['access_grants'] = []
+            if data.get('meta'):
+                data['meta'].pop('knowledge', None)
         items.append(ModelAccessResponse(**data, write_access=write_access))
 
     return ModelAccessListResponse(
@@ -618,6 +621,9 @@ async def get_model_by_id(id: str, user=Depends(get_verified_user), db: AsyncSes
             # working for users who legitimately curate the model.
             if not write_access:
                 model_dict['params'] = {}
+                model_dict['access_grants'] = []
+                if model_dict.get('meta'):
+                    model_dict['meta'].pop('knowledge', None)
             return ModelAccessResponse(
                 **model_dict,
                 write_access=write_access,

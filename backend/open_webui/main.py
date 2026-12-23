@@ -9,6 +9,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from typing import Literal
 from uuid import uuid4
 
 import aiohttp
@@ -25,7 +26,7 @@ from fastapi import (
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import Headers
@@ -144,6 +145,7 @@ from open_webui.models.channels import Channels
 from open_webui.models.chats import ChatForm, Chats
 from open_webui.models.config import Config
 from open_webui.models.functions import Functions
+from open_webui.models.groups import Groups
 from open_webui.models.messages import Messages
 from open_webui.models.models import ModelForm, Models, normalize_model_tags
 from open_webui.models.users import Users
@@ -788,6 +790,13 @@ async def get_models(request: Request, refresh: bool = False, user=Depends(get_v
         info = model.get('info') if isinstance(model.get('info'), dict) else {}
         meta = info.get('meta') if isinstance(info.get('meta'), dict) else {}
 
+        # Recipients only need the capabilities of a shared model. Keep other
+        # account and group IDs, attachment records and settings private.
+        if info.get('user_id') != user.id:
+            info.pop('access_grants', None)
+            info.pop('params', None)
+            meta.pop('knowledge', None)
+
         # Remove profile image URL to reduce payload size
         meta.pop('profile_image_url', None)
 
@@ -827,8 +836,20 @@ class LocalModelForm(BaseModel):
     model: str
 
 
+class ModelRecipient(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    type: Literal['user', 'group']
+    id: str = Field(pattern=r'^[a-zA-Z0-9_-]{1,128}$')
+
+
 class ShareModelForm(LocalModelForm):
-    shared: bool
+    model_config = ConfigDict(extra='forbid')
+    shared: StrictBool
+    # Old clients sent only {model, shared} to toggle the all-users grant.
+    target: ModelRecipient | Literal['all'] = 'all'
+
+
+model_grant_lock = asyncio.Lock()
 
 
 @app.get('/api/models/local')
@@ -849,6 +870,13 @@ async def local_status(request: Request, user=Depends(get_verified_user)):
         if user.role == 'admin':
             item['shared'] = has_public_read_access_grant(info.get('access_grants'))
             item['can_share'] = not info.get('user_id') or info['user_id'] == user.id
+            if item['can_share']:
+                item['recipients'] = [
+                    {'id': grant['principal_id'], 'type': grant['principal_type']}
+                    for grant in info.get('access_grants', [])
+                    if grant.get('permission') == 'read' and grant.get('principal_id') != '*'
+                    and grant.get('principal_type') in ('group', 'user')
+                ]
         items.append(item)
     try:
         ocr_files = bool(await asyncio.to_thread(verified_weights))
@@ -882,16 +910,29 @@ async def share_local_model(request: Request, form_data: ShareModelForm, user=De
     name = form_data.model
     if not any(model['model'] == name for model in await local_models.inventory()):
         raise HTTPException(404, 'Local model not found.')
-    existing = await Models.get_model_by_id(name)
-    if existing and (existing.user_id != user.id or existing.base_model_id or not existing.is_active):
-        raise HTTPException(403, 'Only the owner of an active base model can change sharing.')
-    if not existing and form_data.shared:
-        form = ModelForm(id=name, name=name, params={}, meta={}, access_grants=[])
-        if not await Models.insert_new_model(form, user.id):
-            raise HTTPException(409, 'Could not register this model. Refresh and try again.')
-    # Add or remove only the signed-in user wildcard. Preserve private user/group grants.
-    operation = AccessGrants.grant_access if form_data.shared else AccessGrants.revoke_access
-    await operation('model', name, 'user', '*', 'read')
+    target = form_data.target
+    kind, recipient = ('user', '*') if target == 'all' else (target.type, target.id)
+    if form_data.shared and target != 'all':
+        if kind == 'user':
+            account = await Users.get_user_by_id(recipient)
+            if not account or account.role not in {'user', 'admin'} or account.id == user.id:
+                raise HTTPException(400, 'Choose another verified account.')
+        elif not await Groups.get_group_by_id(recipient):
+            raise HTTPException(404, 'Group not found.')
+
+    # Serialize initial registration and incremental changes. A stale window
+    # cannot overwrite other recipients by sending a complete grant list.
+    async with model_grant_lock:
+        existing = await Models.get_model_by_id(name)
+        if existing and (existing.user_id != user.id or existing.base_model_id or not existing.is_active):
+            raise HTTPException(403, 'Only the owner of an active base model can change sharing.')
+        if not existing and form_data.shared:
+            form = ModelForm(id=name, name=name, params={}, meta={}, access_grants=[])
+            if not await Models.insert_new_model(form, user.id):
+                raise HTTPException(409, 'Could not register this model. Refresh and try again.')
+        # Add or remove only the selected read grant. Preserve all other grants.
+        operation = AccessGrants.grant_access if form_data.shared else AccessGrants.revoke_access
+        await operation('model', name, kind, recipient, 'read')
     await get_all_models(request, refresh=True, user=user)
     return {'shared': form_data.shared}
 

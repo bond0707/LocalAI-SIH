@@ -18,7 +18,7 @@ Create the first account from the server on loopback before enabling LAN mode. S
 ## No chat models appear
 
 - As administrator, inspect **Local models → Server checks**. Confirm that Ollama is ready and the staged store contains both manifests and blobs. `scripts/check-offline.py --hash-models` can verify a managed native store.
-- A regular account needs a grant. Share a chat model with **All users** or use an authorized existing individual or group grant. An embedding model by itself cannot answer chat. A cloud alias or a remote server is unavailable.
+- A regular account needs a grant. Open **Local models → Access** and grant the account or its group access. Check **All users** when every signed-in account should have the model. An embedding model by itself cannot answer chat. A cloud alias or a remote server is unavailable.
 - If an operator manages Ollama separately, check its loopback address and apply the [offline runtime settings](docs/OFFLINE.md#start-locally) to that process. Never expose the raw model endpoint to clients.
 
 ## Slow responses, memory pressure or busy model controls
