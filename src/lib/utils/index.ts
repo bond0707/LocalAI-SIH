@@ -1,3 +1,5 @@
+import type { ChatHistory, ChatMessage } from './chatHistory';
+export { createMessagesList } from './chatHistory';
 import type { Writable } from 'svelte/store';
 import { v4 as uuidv4 } from 'uuid';
 import DOMPurify from 'dompurify';
@@ -194,14 +196,16 @@ export const splitStream = (splitOn) => {
 	});
 };
 
-export const convertMessagesToHistory = (messages) => {
-	const history = {
+export const convertMessagesToHistory = (
+	messages: (Partial<ChatMessage> & Pick<ChatMessage, 'role' | 'content'>)[] = []
+) => {
+	const history: ChatHistory = {
 		messages: {},
 		currentId: null
 	};
 
-	let parentMessageId = null;
-	let messageId = null;
+	let parentMessageId: string | null = null;
+	let messageId: string | null = null;
 
 	for (const message of messages) {
 		messageId = message?.id ?? uuidv4();
@@ -1387,22 +1391,6 @@ export const getWeekday = () => {
 	const date = new Date();
 	const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 	return weekdays[date.getDay()];
-};
-
-export const createMessagesList = (history, messageId) => {
-	const list = [];
-	let currentId = messageId;
-
-	while (currentId !== null && currentId !== undefined) {
-		const message = history.messages[currentId];
-		if (message === undefined) {
-			break;
-		}
-		list.push(message);
-		currentId = message.parentId;
-	}
-
-	return list.reverse();
 };
 
 const toTokenCount = (value: unknown) => {

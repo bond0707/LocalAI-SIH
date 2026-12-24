@@ -66,6 +66,7 @@
 	} from '$lib/utils';
 	import { AudioQueue } from '$lib/utils/audio';
 	import { createTemporaryChatId, isTemporaryChatId } from '$lib/utils/chatId';
+	import { lastDescendant, type ChatHistory, type ChatMessage } from '$lib/utils/chatHistory';
 	import { applyResponseStreamEvent, getOutputText } from './Messages/structuredOutput';
 
 	import {
@@ -170,7 +171,7 @@
 
 	let selectedModels = [''];
 	let atSelectedModel: Model | undefined;
-	let selectedModelIds = [];
+	let selectedModelIds: string[] = [];
 	$: if (atSelectedModel !== undefined) {
 		selectedModelIds = [atSelectedModel.id];
 	} else {
@@ -364,8 +365,13 @@
 
 	let generating = false;
 	let dragged = false;
-	let generationController = null;
-	let contextCompactionToastId = null;
+	let generationController: AbortController | null = null;
+	const cancelMerge = () => {
+		generationController?.abort();
+		generationController = null;
+		generating = false;
+	};
+	let contextCompactionToastId: string | number | null = null;
 
 	let chat = null;
 	let tags = [];
@@ -394,12 +400,12 @@
 
 	let chatTasks = [];
 
-	let history = {
+	let history: ChatHistory = {
 		messages: {},
 		currentId: null
 	};
 
-	let taskIds = null;
+	let taskIds: string[] | null = null;
 
 	// Chat Input
 	let prompt = '';
@@ -417,7 +423,7 @@
 			: 'ask';
 
 	const handleToolApprovalModeChange = async (mode: string) => {
-		const tool_approval_mode = mode === 'ask' ? 'ask' : 'full';
+		const tool_approval_mode = mode === 'full' ? 'full' : 'ask';
 		params = {
 			...params,
 			tool_approval_mode
@@ -897,7 +903,7 @@
 		messageInput?.focus({ preventScroll: true });
 	};
 
-	const onSelect = async (e) => {
+	const onSelect = async (e: { type: string; data: string }) => {
 		const { type, data } = e;
 
 		if (type === 'prompt') {
@@ -925,7 +931,6 @@
 			return;
 		}
 		sessionStorage.selectedModels = selectedModelsString;
-		console.log('saveSessionSelectedModels', selectedModels, sessionStorage.selectedModels);
 	};
 
 	const continueOAuthRedirect = async () => {
@@ -1092,25 +1097,11 @@
 		}
 	};
 
-	const showMessage = async (message, scroll = true, save = true) => {
-		const _chatId = JSON.parse(JSON.stringify($chatId));
-		let _messageId = JSON.parse(JSON.stringify(message.id));
-
-		let messageChildrenIds = [];
-		if (_messageId === null) {
-			messageChildrenIds = Object.keys(history.messages).filter(
-				(id) => history.messages[id].parentId === null
-			);
-		} else {
-			messageChildrenIds = history.messages[_messageId].childrenIds;
-		}
-
-		while (messageChildrenIds.length !== 0) {
-			_messageId = messageChildrenIds.at(-1);
-			messageChildrenIds = history.messages[_messageId].childrenIds;
-		}
-
-		history.currentId = _messageId;
+	const showMessage = async (message: { id: string | null }, scroll = true, save = true) => {
+		const _chatId = $chatId;
+		const leaf = lastDescendant(history, message.id);
+		if (!leaf) return;
+		history.currentId = leaf;
 
 		await tick();
 
@@ -1187,10 +1178,9 @@
 	};
 
 	const chatEventHandler = async (event, cb) => {
-		console.log(event);
-
 		if (event.chat_id === $chatId) {
 			await tick();
+			if (event.chat_id !== $chatId) return;
 			const type = event?.data?.type ?? null;
 			if (type === 'chat:reload') {
 				await loadChat();
@@ -1231,8 +1221,9 @@
 					if (event.message_id === history.currentId) {
 						taskIds = null;
 						// Set all response messages to done
-						for (const messageId of history.messages[message.parentId].childrenIds) {
-							history.messages[messageId].done = true;
+						const parent = message.parentId ? history.messages[message.parentId] : null;
+						for (const messageId of parent?.childrenIds ?? [message.id]) {
+							if (history.messages[messageId]) history.messages[messageId].done = true;
 						}
 						await processNextInQueue($chatId);
 					} else {
@@ -1365,13 +1356,13 @@
 					askUserTimeoutMs =
 						typeof data?.timeout_ms === 'number' && data.timeout_ms > 0 ? data.timeout_ms : null;
 					showAskUserDialog = true;
-				} else if (type.startsWith('terminal:')) {
+				} else if (typeof type === 'string' && type.startsWith('terminal:')) {
 					terminalEventHandler(type, data);
-				} else {
-					console.log('Unknown message type', data);
 				}
 
-				history.messages[event.message_id] = message;
+				if (event.chat_id === $chatId && history.messages[event.message_id] === message) {
+					history.messages[event.message_id] = message;
+				}
 			}
 		} else {
 			// Non-active chat completion: queue stays in the global store.
@@ -1431,7 +1422,6 @@
 
 	onMount(() => {
 		loading = true;
-		console.log('mounted');
 		$socket?.on('events', chatEventHandler);
 		$socket?.on('connect', handleSocketConnect);
 
@@ -1473,7 +1463,6 @@
 			if (folder?.data?.model_ids && !equal(selectedModels, folder.data.model_ids)) {
 				selectedModels = folder.data.model_ids;
 
-				console.log('Set selectedModels from folder data:', selectedModels);
 			}
 		});
 
@@ -1507,6 +1496,7 @@
 		init();
 
 		return () => {
+			cancelMerge();
 			try {
 				clearTimeout(saveControlsTimer);
 				saveControls();
@@ -1678,7 +1668,7 @@
 	};
 
 	const initNewChat = async () => {
-		console.log('initNewChat');
+		cancelMerge();
 		resetWebSearchConfirmation();
 
 		// Mark the outgoing chat as read before resetting; in-place created chats
@@ -1870,6 +1860,7 @@
 	};
 
 	const loadChat = async () => {
+		cancelMerge();
 		noteChatDebug('loadChat start');
 		// chatIdProp is empty for chats started from the home page (URL set via replaceState)
 		chatId.set(chatIdProp || $chatId);
@@ -2358,7 +2349,6 @@
 				// Stream response
 				let value = choices[0]?.delta?.content ?? '';
 				if (message.content == '' && value == '\n') {
-					console.log('Empty response');
 				} else {
 					message.content += value;
 
@@ -2442,7 +2432,6 @@
 			await processNextInQueue(chatId);
 		}
 
-		console.log(data);
 		await tick();
 
 		scheduleResponseScrollToBottom();
@@ -2641,7 +2630,6 @@
 	};
 
 	const submitHandler = async (userPrompt, { _raw = false } = {}) => {
-		console.log('submitHandler', userPrompt, $chatId);
 
 		const _selectedModels = selectedModels.map((modelId) =>
 			$models.map((m) => m.id).includes(modelId) ? modelId : ''
@@ -3198,7 +3186,6 @@
 			},
 			`${WEBUI_BASE_URL}/api`
 		).catch(async (error) => {
-			console.log(error);
 
 			let errorMessage = error;
 			if (error?.error?.message) {
@@ -3326,7 +3313,7 @@
 					return null;
 				});
 			} else {
-				for (const taskId of taskIds) {
+				for (const taskId of taskIds ?? []) {
 					const res = await stopTask(localStorage.token, taskId).catch((error) => {
 						toast.error(`${error}`);
 						return null;
@@ -3339,12 +3326,12 @@
 			// Set all response messages to done
 			if (responseMessage?.parentId && history.messages[responseMessage.parentId]) {
 				for (const messageId of history.messages[responseMessage.parentId].childrenIds) {
-					history.messages[messageId].done = true;
+					if (history.messages[messageId]) history.messages[messageId].done = true;
 				}
 			}
 
-			if (responseMessage) {
-				history.messages[history.currentId] = responseMessage;
+			if (responseMessage && history.messages[responseMessage.id] === responseMessage) {
+				history.messages[responseMessage.id].done = true;
 			}
 
 			if (shouldAutoScrollResponse()) {
@@ -3352,11 +3339,7 @@
 			}
 		}
 
-		if (generating) {
-			generating = false;
-			generationController?.abort();
-			generationController = null;
-		}
+		cancelMerge();
 
 		if (processQueue) {
 			await processNextInQueue($chatId);
@@ -3397,7 +3380,6 @@
 	};
 
 	const regenerateResponse = async (message, suggestionPrompt = null) => {
-		console.log('regenerateResponse');
 
 		if (history.currentId) {
 			let userMessage = history.messages[message.parentId];
@@ -3430,7 +3412,6 @@
 	};
 
 	const continueResponse = async () => {
-		console.log('continueResponse');
 		const _chatId = JSON.parse(JSON.stringify($chatId));
 
 		if (history.currentId && history.messages[history.currentId].done == true) {
@@ -3455,61 +3436,50 @@
 		}
 	};
 
-	const mergeResponses = async (messageId, responses, _chatId) => {
-		console.log('mergeResponses', messageId, responses);
-		const message = history.messages[messageId];
-		const mergedResponse = {
-			status: true,
-			content: ''
-		};
-		message.merged = mergedResponse;
-		history.messages[messageId] = message;
+	const mergeResponses = async (messageId: string, responses: string[], activeChat: string) => {
+		const snapshot = history;
+		const message = snapshot.messages[messageId];
+		if (!message?.model || generating || activeChat !== $chatId || responses.length < 2) return;
 
+		const previous = message.merged;
+		const merged = { status: true, content: '', timestamp: Math.floor(Date.now() / 1000) };
+		const controller = new AbortController();
+		generationController = controller;
+		generating = true;
+		history.messages[messageId].merged = merged;
+		const current = () => activeChat === $chatId && snapshot === history &&
+			snapshot.messages[messageId]?.merged === merged;
 		try {
-			generating = true;
-			const [res, controller] = await generateMoACompletion(
-				localStorage.token,
-				message.model ?? '',
-				message.parentId ? history.messages[message.parentId].content : '',
-				responses
+			const response = await generateMoACompletion(
+				localStorage.token, message.model,
+				message.parentId ? snapshot.messages[message.parentId]?.content ?? '' : '',
+				responses, controller.signal
 			);
-
-			if (res && res.ok && res.body && generating) {
-				generationController = controller as AbortController;
-				const textStream = await createOpenAITextStream(
-					res.body,
-					Boolean($settings?.splitLargeChunks ?? false)
-				);
-				for await (const update of textStream) {
-					const { value, done, sources, error, usage, selectedModelId, routingInfo } = update;
-					if (selectedModelId) {
-						message.selectedModelId = selectedModelId;
-					}
-					if (routingInfo) {
-						message.routingInfo = routingInfo;
-					}
-					if (error || done) {
-						generating = false;
-						generationController = null;
-						break;
-					}
-
-					if (mergedResponse.content == '' && value == '\n') {
-						continue;
-					} else {
-						mergedResponse.content += value;
-						history.messages[messageId] = message;
-					}
-
-					scheduleResponseScrollToBottom();
-				}
-
-				await saveChatHandler(_chatId, history);
-			} else {
-				console.error(res);
+			if (!response.ok || !response.body) throw new Error('Merge failed');
+			const stream = await createOpenAITextStream(response.body, $settings?.splitLargeChunks ?? false);
+			for await (const update of stream) {
+				if (controller.signal.aborted || !current()) return;
+				if (update.error) throw new Error('Merge failed');
+				if (update.done) break;
+				if (!update.value || (!merged.content && update.value === '\n')) continue;
+				merged.content += update.value;
+				history.messages[messageId].merged = merged;
+				scheduleResponseScrollToBottom();
 			}
-		} catch (e) {
-			console.error(e);
+			if (controller.signal.aborted || !current()) return;
+			if (!merged.content.trim()) throw new Error('Empty merge');
+			await saveChatHandler(activeChat, snapshot);
+		} catch {
+			if (!controller.signal.aborted && current()) {
+				history.messages[messageId].merged = previous;
+				toast.error($i18n.t('Could not merge responses. Please try again.'));
+			}
+		} finally {
+			if (controller.signal.aborted && current()) history.messages[messageId].merged = previous;
+			if (generationController === controller) {
+				generationController = null;
+				generating = false;
+			}
 		}
 	};
 
@@ -3562,16 +3532,17 @@
 		return _chatId;
 	};
 
-	const saveChatHandler = async (_chatId, history) => {
+	const saveChatHandler = async (_chatId: string, history: ChatHistory) => {
 		if ($chatId == _chatId) {
 			if (!$temporaryChatEnabled) {
-				chat = await updateChatById(localStorage.token, _chatId, {
+				const saved = await updateChatById(localStorage.token, _chatId, {
 					models: selectedModels,
 					history: history,
 					messages: createMessagesList(history, history.currentId),
 					params: params,
 					files: chatFiles
 				});
+				if (_chatId === $chatId) chat = saved;
 			}
 		}
 	};
@@ -3589,7 +3560,7 @@
 			return null;
 		});
 		// Refresh the dedupe baseline so a later revert still saves.
-		if (res) chat = res;
+		if (res?.id === $chatId) chat = res;
 	};
 
 	const MAX_DRAFT_LENGTH = 5000;

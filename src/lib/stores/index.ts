@@ -261,7 +261,7 @@ type Settings = {
 	memory?: boolean;
 	autoTags?: boolean;
 	autoFollowUps?: boolean;
-	splitLargeChunks?(body: any, splitLargeChunks: any): unknown;
+	splitLargeChunks?: boolean;
 	backgroundImageUrl?: null;
 	landingPageMode?: string;
 	iframeSandboxAllowScripts?: boolean;
@@ -270,6 +270,7 @@ type Settings = {
 	iframeSandboxAllowDownloads?: boolean;
 	terminalPreviewAllowSameOrigin?: boolean;
 	scrollOnBranchChange?: boolean;
+	displayMultiModelResponsesInTabs?: boolean;
 	scrollOnResponseGeneration?: boolean;
 	showFilesOnTerminalSelect?: boolean;
 	terminalFileDisplay?: 'sidebar' | 'inline';

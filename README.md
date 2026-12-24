@@ -22,6 +22,7 @@ For a new installation, [prepare the offline files and models](docs/OFFLINE.md#p
 | Goal | Where to start |
 | --- | --- |
 | Chat | Choose **Auto** or a specific installed model. Responses stream into private chat history. |
+| Compare replies | When several models answer a prompt, choose **Use this response** on desktop or a model tab on mobile. **Merge Responses** combines the displayed alternatives using the selected local model. |
 | Control memory | Open **Local models**. Administrators can load or unload weights. The default idle timeout is two minutes. Administrators can turn on **Memory saver** for immediate release after each reply or search. |
 | Share a server | Create accounts in **Admin Panel → Users**. Use **Local models → Access** for people or groups. **All users** includes every signed-in account. Follow the [LAN setup](docs/OFFLINE.md#serve-a-private-network) before connecting other devices. |
 | Review a scan | Choose **Scan text (OCR)** in the attachment menu. Correct the text and attach it, or send an image to a local vision model. |

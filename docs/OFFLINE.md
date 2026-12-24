@@ -103,6 +103,12 @@ Select a model to use it on the next message, or have an administrator preload i
 
 **Auto** chooses from models the current user can run. It considers image support, coding and reasoning cues, then favors an already loaded suitable model and smaller on-disk weights. These are heuristics. Select a specific model for reproducible tasks. Stage additional reviewed local manifests and blobs while the runner is stopped, restart and refresh the list. Cloud aliases and embedding-only models are excluded from chat.
 
+## Work with several replies
+
+When a prompt has more than one reply, the arrows select earlier or later versions. Desktop shows separate cards for different models. Choose **Use this response** before following up. On narrow screens, select a model tab. The saved conversation retains the other branches. Editing an earlier turn with **Save** changes it in place. **Send** creates another branch.
+
+**Merge Responses** sends the displayed alternatives to the selected model on the same server. It runs another inference and may wait behind other users. Review the combined text and the separate originals. Stop or retry a merge without deleting the originals. Model availability and permissions still apply.
+
 ## Docker on a single workstation
 
 Before starting Docker, isolate the host and check legacy service restart policies. Old containers can automatically reopen web, database, document or vector service ports on every network interface. Stop unwanted services before reconnecting any LAN. Do not remove existing volumes.

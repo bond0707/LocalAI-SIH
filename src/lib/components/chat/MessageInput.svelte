@@ -17,8 +17,6 @@
 
 	import { onMount, tick, getContext, createEventDispatcher } from 'svelte';
 
-	import { createPicker, getAuthToken } from '$lib/utils/google-drive-picker';
-	import { pickAndDownloadFile } from '$lib/utils/onedrive-file-picker';
 	import { KokoroWorker } from '$lib/workers/KokoroWorker';
 
 	const dispatch = createEventDispatcher();
@@ -145,7 +143,7 @@
 	export let uploadPending = false;
 
 	export let atSelectedModel: Model | undefined = undefined;
-	export let selectedModels: [''];
+	export let selectedModels: string[];
 
 	let selectedModelIds = [];
 	$: selectedModelIds = atSelectedModel !== undefined ? [atSelectedModel.id] : selectedModels;
@@ -190,7 +188,7 @@
 	export let imageGenerationEnabled = false;
 	export let webSearchEnabled = false;
 	export let codeInterpreterEnabled = false;
-	export let toolApprovalMode = 'full';
+	export let toolApprovalMode = 'ask';
 	export let onToolApprovalModeChange: Function = () => {};
 
 	export let pendingOAuthTools: {
@@ -393,7 +391,6 @@
 	};
 
 	const replaceVariables = (variables: Record<string, any>) => {
-		console.log('Replacing variables:', variables);
 
 		const chatInput = document.getElementById('chat-input');
 
@@ -998,14 +995,8 @@
 				const uploadedFile = await uploadFile(localStorage.token, file, metadata, process);
 
 				if (uploadedFile) {
-					console.log('File upload completed:', {
-						id: uploadedFile.id,
-						name: fileItem.name,
-						collection: uploadedFile?.meta?.collection_name
-					});
 
 					if (uploadedFile.error) {
-						console.warn('File upload warning:', uploadedFile.error);
 						toast.warning(uploadedFile.error);
 					}
 
@@ -1049,11 +1040,6 @@
 				onUpdate({ file: fileItem });
 				return null;
 			} else {
-				console.log('Extracted content from file:', {
-					name: file.name,
-					size: file.size,
-					content: content
-				});
 
 				fileItem.status = 'uploaded';
 				fileItem.type = 'text';
@@ -1066,9 +1052,7 @@
 		}
 	};
 
-	const inputFilesHandler = async (inputFiles) => {
-		console.log('Input files handler called with:', inputFiles);
-
+	const inputFilesHandler = async (inputFiles: File[]) => {
 		if (
 			($config?.file?.max_count ?? null) !== null &&
 			files.length + inputFiles.length > ($config?.file?.max_count ?? 5)
@@ -1082,21 +1066,11 @@
 		}
 
 		inputFiles.forEach(async (file) => {
-			console.log('Processing file:', {
-				name: file.name,
-				type: file.type,
-				size: file.size,
-				extension: file.name.split('.').at(-1)
-			});
 
 			if (
 				($config?.file?.max_size ?? null) !== null &&
 				file.size > ($config?.file?.max_size ?? 0) * 1024 * 1024
 			) {
-				console.log('File exceeds max size limit:', {
-					fileSize: file.size,
-					maxSize: ($config?.file?.max_size ?? 0) * 1024 * 1024
-				});
 				toast.error(
 					$i18n.t(`File size should not exceed {{maxSize}} MB.`, {
 						maxSize: $config?.file?.max_size
@@ -1222,7 +1196,6 @@
 
 	const onDrop = async (e: DragEvent) => {
 		e.preventDefault();
-		console.log(e);
 
 		// Check if the dropped data is a sidebar chat, folder, note, or model item
 		const textData = e.dataTransfer?.getData('text/plain');
@@ -1299,7 +1272,6 @@
 		if (e.dataTransfer?.files) {
 			const inputFiles = Array.from(e.dataTransfer?.files);
 			if (inputFiles && inputFiles.length > 0) {
-				console.log(inputFiles);
 				inputFilesHandler(inputFiles);
 			}
 		}
@@ -1328,7 +1300,6 @@
 		}
 
 		if (e.key === 'Escape') {
-			console.log('Escape');
 			dragged = false;
 		}
 	};
@@ -1639,7 +1610,6 @@
 	bind:value={prompt}
 	bind:inputContent
 	onChange={(content) => {
-		console.log(content);
 		chatInputElement?.setContent(content?.json ?? null);
 	}}
 	onClose={async () => {
@@ -1992,7 +1962,6 @@
 													files = files;
 												}}
 												on:click={() => {
-													console.log(file);
 												}}
 											/>
 										{/if}
@@ -2065,12 +2034,10 @@
 																? createMessagesList(history, history.currentId)
 																: null
 														).catch((error) => {
-															console.log(error);
 
 															return null;
 														});
 
-														console.log(res);
 														return res;
 													}}
 													{suggestions}
@@ -2139,7 +2106,6 @@
 														}
 
 														if (e.key === 'Escape') {
-															console.log('Escape');
 															atSelectedModel = undefined;
 															selectedToolIds = [];
 															selectedFilterIds = [];
@@ -2209,41 +2175,6 @@
 										scanTextHandler={() => scanText.open()}
 										uploadFilesHandler={() => {
 											filesInputElement.click();
-										}}
-										uploadGoogleDriveHandler={async () => {
-											try {
-												const fileData = await createPicker();
-												if (fileData) {
-													const file = new File([fileData.blob], fileData.name, {
-														type: fileData.blob.type
-													});
-													await uploadFileHandler(file);
-												} else {
-													console.log('No file was selected from Google Drive');
-												}
-											} catch (error) {
-												console.error('Google Drive Error:', error);
-												toast.error(
-													$i18n.t('Error accessing Google Drive: {{error}}', {
-														error: error.message
-													})
-												);
-											}
-										}}
-										uploadOneDriveHandler={async (authorityType) => {
-											try {
-												const fileData = await pickAndDownloadFile(authorityType);
-												if (fileData) {
-													const file = new File([fileData.blob], fileData.name, {
-														type: fileData.blob.type || 'application/octet-stream'
-													});
-													await uploadFileHandler(file);
-												} else {
-													console.log('No file was selected from OneDrive');
-												}
-											} catch (error) {
-												console.error('OneDrive Error:', error);
-											}
 										}}
 										onClose={async () => {
 											await tick();

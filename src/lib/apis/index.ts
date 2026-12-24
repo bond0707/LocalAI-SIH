@@ -950,39 +950,22 @@ export const generateAutoCompletion = async (
 };
 
 export const generateMoACompletion = async (
-	token: string = '',
+	token: string,
 	model: string,
 	prompt: string,
-	responses: string[]
+	responses: string[],
+	signal: AbortSignal
 ) => {
-	const controller = new AbortController();
-	let error = null;
-
-	const res = await fetch(`${WEBUI_BASE_URL}/api/v1/tasks/moa/completions`, {
-		signal: controller.signal,
+	return fetch(`${WEBUI_BASE_URL}/api/v1/tasks/moa/completions`, {
+		signal,
 		method: 'POST',
 		headers: {
 			Accept: 'application/json',
 			'Content-Type': 'application/json',
 			Authorization: `Bearer ${token}`
 		},
-		body: JSON.stringify({
-			model: model,
-			prompt: prompt,
-			responses: responses,
-			stream: true
-		})
-	}).catch((err) => {
-		console.error(err);
-		error = err;
-		return null;
+		body: JSON.stringify({ model, prompt, responses, stream: true })
 	});
-
-	if (error) {
-		throw error;
-	}
-
-	return [res, controller];
 };
 
 export const getPipelinesList = async (token: string = '') => {

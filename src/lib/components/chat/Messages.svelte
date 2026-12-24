@@ -1,13 +1,18 @@
 <script lang="ts">
 	import { v4 as uuidv4 } from 'uuid';
-	import { config, settings, user as _user, mobile, temporaryChatEnabled } from '$lib/stores';
+	import { settings, user as _user, temporaryChatEnabled, type Model } from '$lib/stores';
 	import { refreshChatList } from '$lib/stores/chatList';
-	import { tick, getContext, onMount, onDestroy, createEventDispatcher } from 'svelte';
-	const dispatch = createEventDispatcher();
+	import { tick, getContext, onDestroy } from 'svelte';
 
 	import { toast } from 'svelte-sonner';
 	import { deleteChatMessageById, updateChatById } from '$lib/apis/chats';
-	import { copyToClipboard, extractCurlyBraceWords } from '$lib/utils';
+	import {
+		childIds,
+		createMessagesList,
+		lastDescendant,
+		type ChatMessage,
+		type ChatHistory
+	} from '$lib/utils/chatHistory';
 
 	import Message from './Messages/Message.svelte';
 	import Loader from '../common/Loader.svelte';
@@ -23,11 +28,11 @@
 	export let user = $_user;
 
 	export let prompt;
-	export let history = {};
-	export let selectedModels;
-	export let atSelectedModel;
+	export let history: ChatHistory = { currentId: null, messages: {} };
+	export let selectedModels: string[] = [];
+	export let atSelectedModel: Model | undefined = undefined;
 
-	let messages = [];
+	let messages: ChatMessage[] = [];
 
 	export let setInputText: Function = () => {};
 
@@ -49,10 +54,10 @@
 
 	export let topPadding = false;
 	export let bottomPadding = false;
-	export let autoScroll;
+	export let autoScroll = false;
 	export let messagesContainerId = 'messages-container';
 
-	export let onSelect = (e) => {};
+	export let onSelect = (_event: { type: string; data: string }) => {};
 	export let onInsertToNote: ((content: string) => void) | null = null;
 
 	export let messagesCount: number | null = 8;
@@ -60,11 +65,14 @@
 
 	const getMessagesContainer = () => document.getElementById(messagesContainerId);
 
-	onDestroy(() => {
-		cancelAnimationFrame(pendingRebuild);
-	});
+	const cancelRebuild = () => {
+		if (pendingRebuild !== null) cancelAnimationFrame(pendingRebuild);
+		pendingRebuild = null;
+	};
+	onDestroy(cancelRebuild);
 
 	const loadMoreMessages = async () => {
+		if (messagesCount === null || messagesLoading) return;
 		const element = getMessagesContainer();
 		const previousScrollHeight = element?.scrollHeight ?? 0;
 
@@ -82,57 +90,33 @@
 		messagesLoading = false;
 	};
 
-	let pendingRebuild = null;
-	let lastCurrentId = null;
-
+	let pendingRebuild: number | null = null;
+	let lastCurrentId: string | null = null;
 	const buildMessages = () => {
-		let _messages = [];
-
-		let message = history.messages[history.currentId];
-		const visitedMessageIds = new Set();
-
-		while (message && (messagesCount !== null ? _messages.length < messagesCount : true)) {
-			if (visitedMessageIds.has(message.id)) {
-				console.warn('Circular dependency detected in message history', message.id);
-				break;
-			}
-			visitedMessageIds.add(message.id);
-
-			_messages.push(message);
-			message = message.parentId !== null ? history.messages[message.parentId] : null;
-		}
-
-		messages = _messages.reverse();
+		messages = createMessagesList(history, history.currentId, messagesCount);
 	};
 
-	// Throttle message list rebuilds to once per animation frame during streaming.
-	// Structural changes (currentId change) always rebuild immediately.
-	const handleHistoryChange = (currentId, _messages) => {
-		if (!currentId) {
-			messages = [];
-			return;
-		}
-
-		const currentIdChanged = currentId !== lastCurrentId;
-		lastCurrentId = currentId;
-
-		if (currentIdChanged) {
-			// Structural change: new chat, navigation, new message — rebuild immediately
-			cancelAnimationFrame(pendingRebuild);
-			pendingRebuild = null;
+	const handleHistoryChange = (next: ChatHistory) => {
+		// Changing the selected reply is immediate. Coalesce streaming text changes.
+		if (!next.currentId || next.currentId !== lastCurrentId) {
+			lastCurrentId = next.currentId;
+			cancelRebuild();
 			buildMessages();
-		} else if (_messages) {
-			// Content update (streaming) — throttle to once per frame
-			if (!pendingRebuild) {
-				pendingRebuild = requestAnimationFrame(() => {
-					pendingRebuild = null;
-					buildMessages();
-				});
-			}
+		} else if (pendingRebuild === null) {
+			pendingRebuild = requestAnimationFrame(() => {
+				pendingRebuild = null;
+				buildMessages();
+			});
 		}
 	};
 
-	$: handleHistoryChange(history.currentId, history.messages);
+	$: handleHistoryChange(history);
+	$: previousId = messages[0]?.parentId;
+	$: canLoadMore =
+		messagesCount !== null &&
+		previousId &&
+		history.messages[previousId] &&
+		!messages.some((message) => message.id === previousId);
 
 	$: if (autoScroll && bottomPadding) {
 		(async () => {
@@ -173,179 +157,65 @@
 	};
 
 	const updateChat = async () => {
-		if (!$temporaryChatEnabled) {
+		if ($temporaryChatEnabled || readOnly || !chatId) return;
+		const savedId = chatId;
+		const snapshot = history;
+		const sent = new Map(Object.values(snapshot.messages).map((m) => [m.id, m.content]));
+		const res = await updateChatById(localStorage.token, savedId, {
+			history: snapshot,
+			messages: createMessagesList(snapshot, snapshot.currentId)
+		});
+		// A later edit, a streamed token, or a chat switch can complete before the save.
+		if (savedId !== chatId || history !== snapshot) return;
+		const saved: ChatHistory | undefined = res?.chat?.history;
+		if (saved?.messages) {
+			for (const [id, message] of Object.entries(saved.messages)) {
+				const local = history.messages[id];
+				if (typeof message?.content === 'string' && local && local.content === sent.get(id)) {
+					local.content = message.content;
+				}
+			}
 			history = history;
-			await tick();
-			const res = await updateChatById(localStorage.token, chatId, {
-				history: history,
-				messages: messages
-			});
-
-			// Keep local plain-content edits aligned with the saved chat response.
-			if (res?.chat?.history?.messages) {
-				for (const [id, msg] of Object.entries(res.chat.history.messages)) {
-					if (history.messages[id] && (msg as any).content) {
-						history.messages[id].content = (msg as any).content;
-					}
-				}
-				history = history;
-			}
-
-			await refreshChatList(localStorage.token);
 		}
+		await refreshChatList(localStorage.token);
 	};
 
-	const gotoMessage = async (message, idx) => {
-		// Determine the correct sibling list (either parent's children or root messages)
-		let siblings;
-		if (message.parentId !== null) {
-			siblings = history.messages[message.parentId].childrenIds;
-		} else {
-			siblings = Object.values(history.messages)
-				.filter((msg) => msg.parentId === null)
-				.map((msg) => msg.id);
-		}
-
-		// Clamp index to a valid range
-		idx = Math.max(0, Math.min(idx, siblings.length - 1));
-
-		let messageId = siblings[idx];
-
-		// If we're navigating to a different message
-		if (message.id !== messageId) {
-			// Drill down to the deepest child of that branch
-			let messageChildrenIds = history.messages[messageId].childrenIds;
-			while (messageChildrenIds.length !== 0) {
-				messageId = messageChildrenIds.at(-1);
-				messageChildrenIds = history.messages[messageId].childrenIds;
-			}
-
-			history.currentId = messageId;
-		}
-
+	const gotoMessage = async (message: ChatMessage, idx: number) => {
+		const siblings = childIds(history, message.parentId);
+		if (!Number.isInteger(idx) || siblings.length === 0) return;
+		const target = siblings[Math.max(0, Math.min(idx, siblings.length - 1))];
+		if (target === message.id) return;
+		const leaf = lastDescendant(history, target);
+		if (!leaf) return;
+		history.currentId = leaf;
 		await tick();
-
-		// Optional auto-scroll
 		if ($settings?.scrollOnBranchChange ?? true) {
 			const element = getMessagesContainer();
-			autoScroll = element
-				? element.scrollHeight - element.scrollTop <= element.clientHeight + 50
-				: false;
-
-			setTimeout(() => {
-				scrollToBottom();
-			}, 100);
+			autoScroll =
+				!!element && element.scrollHeight - element.scrollTop <= element.clientHeight + 50;
+			scrollToBottom();
 		}
 	};
 
-	const showPreviousMessage = async (message) => {
-		if (message.parentId !== null) {
-			let messageId =
-				history.messages[message.parentId].childrenIds[
-					Math.max(history.messages[message.parentId].childrenIds.indexOf(message.id) - 1, 0)
-				];
-
-			if (message.id !== messageId) {
-				let messageChildrenIds = history.messages[messageId].childrenIds;
-
-				while (messageChildrenIds.length !== 0) {
-					messageId = messageChildrenIds.at(-1);
-					messageChildrenIds = history.messages[messageId].childrenIds;
-				}
-
-				history.currentId = messageId;
-			}
-		} else {
-			let childrenIds = Object.values(history.messages)
-				.filter((message) => message.parentId === null)
-				.map((message) => message.id);
-			let messageId = childrenIds[Math.max(childrenIds.indexOf(message.id) - 1, 0)];
-
-			if (message.id !== messageId) {
-				let messageChildrenIds = history.messages[messageId].childrenIds;
-
-				while (messageChildrenIds.length !== 0) {
-					messageId = messageChildrenIds.at(-1);
-					messageChildrenIds = history.messages[messageId].childrenIds;
-				}
-
-				history.currentId = messageId;
-			}
-		}
-
-		await tick();
-
-		if ($settings?.scrollOnBranchChange ?? true) {
-			const element = getMessagesContainer();
-			autoScroll = element
-				? element.scrollHeight - element.scrollTop <= element.clientHeight + 50
-				: false;
-
-			setTimeout(() => {
-				scrollToBottom();
-			}, 100);
-		}
+	const stepMessage = (message: ChatMessage, by: number) => {
+		const idx = childIds(history, message.parentId).indexOf(message.id);
+		if (idx !== -1) return gotoMessage(message, idx + by);
 	};
+	const showPreviousMessage = (message: ChatMessage) => stepMessage(message, -1);
+	const showNextMessage = (message: ChatMessage) => stepMessage(message, 1);
 
-	const showNextMessage = async (message) => {
-		if (message.parentId !== null) {
-			let messageId =
-				history.messages[message.parentId].childrenIds[
-					Math.min(
-						history.messages[message.parentId].childrenIds.indexOf(message.id) + 1,
-						history.messages[message.parentId].childrenIds.length - 1
-					)
-				];
-
-			if (message.id !== messageId) {
-				let messageChildrenIds = history.messages[messageId].childrenIds;
-
-				while (messageChildrenIds.length !== 0) {
-					messageId = messageChildrenIds.at(-1);
-					messageChildrenIds = history.messages[messageId].childrenIds;
-				}
-
-				history.currentId = messageId;
-			}
-		} else {
-			let childrenIds = Object.values(history.messages)
-				.filter((message) => message.parentId === null)
-				.map((message) => message.id);
-			let messageId =
-				childrenIds[Math.min(childrenIds.indexOf(message.id) + 1, childrenIds.length - 1)];
-
-			if (message.id !== messageId) {
-				let messageChildrenIds = history.messages[messageId].childrenIds;
-
-				while (messageChildrenIds.length !== 0) {
-					messageId = messageChildrenIds.at(-1);
-					messageChildrenIds = history.messages[messageId].childrenIds;
-				}
-
-				history.currentId = messageId;
-			}
-		}
-
-		await tick();
-
-		if ($settings?.scrollOnBranchChange ?? true) {
-			const element = getMessagesContainer();
-			autoScroll = element
-				? element.scrollHeight - element.scrollTop <= element.clientHeight + 50
-				: false;
-
-			setTimeout(() => {
-				scrollToBottom();
-			}, 100);
-		}
-	};
-
-	const editMessage = async (messageId, { content, files, output = undefined }, submit = true) => {
-		if ((selectedModels ?? []).filter((id) => id).length === 0) {
+	const editMessage = async (
+		messageId: string,
+		{ content, files, output }: Partial<Pick<ChatMessage, 'content' | 'files' | 'output'>>,
+		submit = true
+	) => {
+		if (readOnly || !history.messages[messageId]) return;
+		if (submit && history.messages[messageId].role === 'user' && !selectedModels.some(Boolean)) {
 			toast.error($i18n.t('Model not selected'));
 			return;
 		}
 		if (history.messages[messageId].role === 'user') {
+			if (content === undefined) return;
 			if (submit) {
 				// New user message
 				let userPrompt = content;
@@ -395,7 +265,7 @@
 					parentId: parentId,
 					childrenIds: [],
 					files: undefined,
-					content: output !== undefined ? '' : content,
+					content: output !== undefined ? '' : (content ?? message.content),
 					...(output !== undefined ? { output } : {}),
 					timestamp: Math.floor(Date.now() / 1000) // Unix epoch
 				};
@@ -427,7 +297,7 @@
 		}
 	};
 
-	const saveMessage = async (messageId, message) => {
+	const saveMessage = async (messageId: string, message: ChatMessage) => {
 		if (!history.messages?.[messageId]) {
 			return;
 		}
@@ -436,7 +306,10 @@
 		await updateChat();
 	};
 
-	const deleteMessage = async (messageId) => {
+	const deleteMessage = async (messageId: string) => {
+		if (readOnly || !history.messages[messageId]) return;
+		const activeChatId = chatId;
+		const snapshot = history;
 		const messageToDelete = history.messages[messageId];
 		const parentMessageId = messageToDelete.parentId;
 		const childMessageIds = messageToDelete.childrenIds ?? [];
@@ -466,20 +339,12 @@
 			delete history.messages[id];
 		});
 
-		let nextMessageId = parentMessageId;
-		let nextChildrenIds =
-			nextMessageId === null
-				? Object.keys(history.messages).filter((id) => history.messages[id].parentId === null)
-				: (history.messages[nextMessageId]?.childrenIds ?? []);
-		while (nextChildrenIds.length > 0) {
-			nextMessageId = nextChildrenIds.at(-1);
-			nextChildrenIds = history.messages[nextMessageId]?.childrenIds ?? [];
-		}
-		history.currentId = nextMessageId;
+		history.currentId = lastDescendant(history, parentMessageId);
 		history = history;
 
 		if (!$temporaryChatEnabled) {
 			const res = await deleteChatMessageById(localStorage.token, chatId, messageId);
+			if (chatId !== activeChatId || history !== snapshot) return;
 			if (res?.chat?.history) {
 				history = res.chat.history;
 			}
@@ -509,15 +374,8 @@
 			{#key chatId}
 				<section class="w-full" aria-labelledby="chat-conversation">
 					<h2 class="sr-only" id="chat-conversation">{$i18n.t('Chat Conversation')}</h2>
-					{#if messages.at(0)?.parentId !== null}
-						<Loader
-							on:visible={(e) => {
-								console.log('visible');
-								if (!messagesLoading) {
-									loadMoreMessages();
-								}
-							}}
-						>
+					{#if canLoadMore}
+						<Loader on:visible={loadMoreMessages}>
 							<div class="w-full flex justify-center py-1 text-xs animate-pulse items-center gap-2">
 								<Spinner className=" size-4" />
 								<div class=" ">{$i18n.t('Loading...')}</div>

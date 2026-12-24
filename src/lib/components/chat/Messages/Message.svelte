@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { childIds, type ChatHistory } from '$lib/utils/chatHistory';
 	import { settings } from '$lib/stores';
 
 	import MultiResponseMessages from './MultiResponseMessages.svelte';
@@ -9,19 +10,7 @@
 	export let selectedModels: string[] = [];
 	export let idx = 0;
 
-	export let history: {
-		currentId: string | null;
-		messages: Record<
-			string,
-			{
-				id: string;
-				role: string;
-				parentId: string | null;
-				childrenIds: string[];
-				models?: string[];
-			}
-		>;
-	};
+	export let history: ChatHistory;
 	export let messageId: string;
 
 	export let user;
@@ -73,11 +62,7 @@
 				{history}
 				{messageId}
 				isFirstMessage={idx === 0}
-				siblings={parentId !== null
-					? (parent?.childrenIds ?? [])
-					: (Object.values(history.messages)
-							.filter((message) => message.parentId === null)
-							.map((message) => message.id) ?? [])}
+				siblings={childIds(history, parentId)}
 				{gotoMessage}
 				{showPreviousMessage}
 				{showNextMessage}
@@ -96,7 +81,7 @@
 				{messageId}
 				{selectedModels}
 				isLastMessage={messageId === history.currentId}
-				siblings={parent?.childrenIds ?? []}
+				siblings={childIds(history, parentId)}
 				{setInputText}
 				{gotoMessage}
 				{showPreviousMessage}

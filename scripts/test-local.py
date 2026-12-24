@@ -39,6 +39,7 @@ PRIVATE_VALUES = (
     'Remember the test code ROSE',
     'Pump 402 test sheet.',
     'Local table 85c1',
+    'Private history turn',
     'Local test collection',
     'operator@example.com',
     'member@example.com',
@@ -875,6 +876,121 @@ def test_api(base, vision=None):
         print('PASS grant revocation and no unexpected Python socket destinations', audit)
 
 
+def browser_history(page, base, screenshot):
+    """Check a paged conversation with two reply versions and a second model."""
+    now = int(time.time())
+    messages = []
+    for n in range(18):
+        item = {
+            'id': f'line-{n}',
+            'role': 'assistant' if n % 2 else 'user',
+            'content': f'Private history turn {n}.',
+            'timestamp': now - 18 + n,
+            'parentId': f'line-{n-1}' if n else None,
+            'childrenIds': [f'line-{n+1}'] if n < 17 else [],
+        }
+        if n % 2:
+            item.update(model=CHAT, modelName=CHAT, modelIdx=0, done=True)
+        else:
+            item['models'] = [CHAT]
+        messages.append(item)
+    messages[16]['childrenIds'] += ['alternate', 'auto-answer']
+    messages[16]['models'] = [CHAT, 'local-auto']
+    messages[16]['content'] = 'Which color did I request? Say BLUE only.'
+    messages[17]['content'] = 'First reply BLUE.'
+    alternate = dict(messages[17], id='alternate', content='Second reply BLUE.')
+    auto = dict(messages[17], id='auto-answer', model='local-auto', modelIdx=1,
+                modelName='Auto', content='Automatic reply BLUE.')
+    turns = {m['id']: m for m in [*messages, alternate, auto]}
+    chat = page.request.post(base + '/api/v1/chats/new', data={'chat': {
+        'title': 'History check', 'models': [CHAT], 'messages': messages,
+        'timestamp': now * 1000, 'history': {'messages': turns, 'currentId': 'line-17'},
+    }})
+    assert chat.ok, chat.status
+    chat_id = chat.json()['id']
+    page.goto(base + '/c/' + chat_id, wait_until='domcontentloaded')
+    page.get_by_text('First reply BLUE.', exact=True).first.wait_for()
+    page.get_by_text('Automatic reply BLUE.', exact=True).first.wait_for()
+    old = page.locator('#message-line-17')
+    old.hover()
+    old.get_by_role('button', name='Next message', exact=True).click()
+    page.get_by_text('Second reply BLUE.', exact=True).first.wait_for()
+    page.get_by_text('First reply BLUE.', exact=True).first.wait_for(state='hidden')
+    active = page.locator('#message-line-16')
+    active.hover()
+    active.locator('button.edit-user-message-button').click()
+    updated = 'Updated locally. Say BLUE only.'
+    page.locator('#message-edit-line-16').fill(updated)
+    url = base + '/api/v1/chats/' + chat_id
+    with page.expect_response(lambda response: response.url == url and response.request.method == 'POST'
+                              and updated in (response.request.post_data or '')) as saved:
+        page.locator('#save-edit-message-button').click()
+    assert saved.value.ok
+    payload = saved.value.request.post_data_json['chat']
+    assert len(payload['messages']) == 18
+    assert payload['messages'][0]['id'] == 'line-0' and payload['messages'][-1]['id'] == 'alternate'
+    assert set(payload['history']['messages']) == set(turns)
+    page.reload(wait_until='domcontentloaded')
+    page.get_by_text(updated, exact=True).first.wait_for()
+    page.get_by_text('Second reply BLUE.', exact=True).first.wait_for()
+    screenshot('chat-branches')
+    print('PASS edit and reload preserved all 18 selected turns and two alternate replies')
+    page.set_viewport_size({'width': 390, 'height': 844})
+    # The tab row sits above the horizontally scrollable response container.
+    tabs = page.locator('[id^="responses-container-"]').locator('..').locator('button[aria-pressed]')
+    tabs.nth(1).click()
+    page.get_by_text('Automatic reply BLUE.', exact=True).first.wait_for()
+    page.get_by_text('Second reply BLUE.', exact=True).first.wait_for(state='hidden')
+    screenshot('mobile-branches')
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    tabs.first.click()
+    page.get_by_text('Second reply BLUE.', exact=True).first.wait_for()
+    page.set_viewport_size({'width': 1366, 'height': 840})
+    print('PASS mobile model tabs and alternate reply selection')
+    merge = page.get_by_role('button', name='Merge Responses', exact=True)
+    endpoint = base + '/api/v1/tasks/moa/completions'
+    stop = page.get_by_role('button', name='Stop', exact=True)
+    # Hold headers back to exercise Stop before a model has loaded.
+    pending = []
+    page.route(endpoint, lambda route: pending.append(route), times=1)
+    with page.expect_request(endpoint):
+        merge.click()
+    stop.click()
+    stop.wait_for(state='hidden')
+    assert pending
+    pending[0].abort()
+    page.get_by_text('Merged Response', exact=True).first.wait_for(state='hidden')
+    assert 'merged' not in page.request.get(url).json()['chat']['history']['messages']['alternate']
+    print('PASS Stop before the first token left the original replies intact')
+
+    with page.expect_response(endpoint, timeout=90000) as result:
+        merge.click()
+    assert result.value.ok, result.value.status
+    assert result.value.request.post_data_json['responses'] == ['Second reply BLUE.', 'Automatic reply BLUE.']
+    page.get_by_role('button', name='Stop', exact=True).wait_for(state='hidden', timeout=90000)
+    for _ in range(50):
+        latest = page.request.get(url).json()['chat']['history']['messages']['alternate']
+        if latest.get('merged', {}).get('content', '').strip():
+            break
+        page.wait_for_timeout(150)
+    else:
+        raise AssertionError('The local model did not save the merged response.')
+    page.reload(wait_until='domcontentloaded')
+    page.get_by_text('Merged Response', exact=True).first.wait_for()
+    screenshot('chat-merge')
+    print('PASS real local merge used the selected alternatives and persisted after reload')
+    # The app should keep a successful merge when the next stream ends in an error.
+    page.route(endpoint, lambda route: route.fulfill(
+        content_type='text/event-stream', body='data: {"error":"merge test"}\n\n'
+    ), times=1)
+    merge.click()
+    page.get_by_text('Could not merge responses. Please try again.', exact=True).first.wait_for()
+    stop.wait_for(state='hidden')
+    page.get_by_text('Merged Response', exact=True).first.wait_for()
+    assert page.request.get(url).json()['chat']['history']['messages']['alternate']['merged'] == latest['merged']
+    print('PASS failed merge cleared the busy state and preserved the last saved result')
+
+
 def browser_python(page, base):
     # Render a fixed assistant message so the button test does not depend on
     # the model obeying a code-format instruction.
@@ -1184,6 +1300,7 @@ def test_browser(base, root):
             doc = Document(result.value.path())
             assert any('blue' in p.text.lower() for p in doc.paragraphs)
             print('PASS editable Word file downloaded from reviewed response')
+            browser_history(page, base, screenshot)
             browser_python(page, base)
             screenshot('python')
             bundle = runpy.run_path(str(ROOT / 'scripts/test-sandbox.py'))['bundle']()
