@@ -71,7 +71,7 @@ For an operator-managed Ollama instance set `LOCALAI_MANAGE_OLLAMA=false` and us
 
 1. Complete local setup, create the administrator and stop the application. Under **Admin Panel → Users**, add a separate account with role **User** for each person. Give passwords to their owners through an approved private channel. Users can change their own password.
 2. As the model owner, open **Local models → Access**. Search for a person or group, then choose **Grant**. Changes apply immediately to subsequent requests. Group grants include future group members. For every verified account, use **All users**. To restrict access, clear **All users** and revoke any applicable individual or group grants. These grants are independent. Users can refresh the model list to see changes. Weights stay on the server.
-3. Have the internal DNS or managed hosts file resolve `chat.intra` to the server's private address. Install the trusted internal CA on each client. Use a certificate whose subject alternative name includes this host. Store the private key with restricted permissions, outside `build/` and all static folders.
+3. Have the internal DNS or managed hosts file resolve `chat.intra` to the server's private address. Install the trusted internal CA on each client. Use a certificate whose subject alternative name includes this host. Store the key and certificate outside all frontend, static, upload and cache directories. Restrict the key to the service account.
 4. Configure the server's private `.env`. Use the same hostname, scheme and port everywhere.
 
 ```dotenv
@@ -82,8 +82,10 @@ LOCALAI_TLS_KEY=/secure/localai/server-key.pem
 ```
 
 5. Choose an RFC 1918 IPv4 or unique-local IPv6 address for the server. Configure `HOST` to bind a specific private address if desired. Remove an old `HOST=127.0.0.1` override when you intend to listen on the LAN. With no explicit bind address, the launcher listens on all IPv4 interfaces in HTTPS mode. Allow TCP 8443 **only from the intended private client subnet** at the firewall. Deny WAN ingress and egress on IPv4 and IPv6. Never forward the port on an Internet router. Deny network access to Ollama, the database, SSH and other administrative services except where a separately controlled management network requires them.
-6. Restart and open `https://chat.intra:8443` on a client. The app checks the exact host, scheme, browser origin and direct peer address. Use the native launcher directly. Forwarded headers are ignored. A second spelling, a reverse proxy and a certificate warning are not supported shortcuts.
+6. Run `make preflight` and check the displayed expiry date and any bind warnings. Restart and open `https://chat.intra:8443` on a client. The app checks the exact host, scheme, browser origin and direct peer address. Use the native launcher directly. Forwarded headers are ignored. A second spelling, a reverse proxy and a certificate warning are not supported shortcuts.
 7. Verify using a test account that the model answers, the user's history is separate, and an unshared model is unavailable. Repeat after revoking access. For loopback-only operation, remove the three LAN settings and any wildcard host override before restarting.
+
+Preflight and startup both check the private HTTPS name, certificate dates and matching key. The [in-memory TLS handshake](https://docs.python.org/3.11/library/ssl.html#ssl.SSLContext.wrap_bio) uses the supplied server certificate as a local test anchor. It opens no connection and leaves the system trust store unchanged. This checks the server identity against the configured hostname or IP address. A client still needs to verify its own trusted chain and reach the site address.
 
 A private LAN still carries the prompts, uploads and responses between client and server. Protect both endpoints. A user with access to a model does not automatically get access to another person's files or chats.
 

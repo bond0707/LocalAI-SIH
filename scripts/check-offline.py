@@ -6,11 +6,9 @@ import json
 import os
 import re
 import shutil
-import ssl
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from packaging.requirements import Requirement
@@ -19,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / 'backend'
 sys.path.insert(0, str(BACKEND))
 from open_webui.local_policy import SAMPLE_KEYS, configure_environment
+from open_webui.local_server import lan_certificate, listener
 
 
 def require(check, detail):
@@ -142,18 +141,14 @@ def check_settings():
         print('WARN Published sample signing key ignored. The server uses a private generated key.')
     elif key:
         require(len(key.strip()) >= 32, 'Set a random signing key of 32+ characters or leave it blank.')
+    bind, _ = listener(origin)
     if origin:
-        port = urlsplit(origin).port or 443
-        require(int(os.getenv('PORT') or port) == port, 'PORT and the HTTPS origin must agree.')
-        cert, keyfile = (os.getenv(k) for k in ('LOCALAI_TLS_CERT', 'LOCALAI_TLS_KEY'))
-        require(cert and keyfile, 'Both the LAN certificate and private key are required.')
-        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, keyfile, password='')
-        print('OK  Private HTTPS origin and matching TLS key pair. Check trust and hostname from a client.')
+        _, expiry = lan_certificate(ROOT, origin)
+        print(f'OK  Private HTTPS name and key match. Server certificate expires {expiry:%Y-%m-%d %H:%M UTC}.')
+        print('    Check certificate trust and name resolution from each client.')
+        if bind in {'127.0.0.1', '::1'}:
+            print('WARN HOST is loopback. Other devices cannot reach this server.')
     else:
-        require(
-            os.getenv('HOST', '') in {'', 'localhost', '127.0.0.1', '::1'},
-            'Loopback launch requires a local bind address.',
-        )
         print('OK  Loopback-only web configuration')
     print(f'OK  Idle timeout {IDLE}s, context {CONTEXT}, output {OUTPUT}, queue limit {PENDING}')
 

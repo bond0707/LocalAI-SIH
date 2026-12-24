@@ -14,15 +14,10 @@ import httpx
 import uvicorn
 from dotenv import load_dotenv
 
-from open_webui.local_policy import configure_environment, local_ollama_url, private_lan_ip, site_origin
+from open_webui.local_policy import configure_environment, local_ollama_url, site_origin
+from open_webui.local_server import checked_port, lan_certificate, listener
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def checked_port(value):
-    if not str(value).isdigit() or not 1 <= int(value) <= 65535:
-        raise ValueError('Expected a TCP port between 1 and 65535.')
-    return int(value)
 
 
 @contextmanager
@@ -113,30 +108,13 @@ def launch(host=None, port=None):
         os.umask(0o077)
     load_dotenv(ROOT / '.env', override=False)
     origin = site_origin(os.getenv('LOCALAI_SITE_ORIGIN', ''))
-    bind = host or os.getenv('HOST') or ('0.0.0.0' if origin else '127.0.0.1')
-    if bind == 'localhost':
-        bind = '127.0.0.1'
-    allowed = {'127.0.0.1', '::1'}
-    if origin:
-        allowed |= {'0.0.0.0', '::'}
-    if bind not in allowed and not (origin and private_lan_ip(bind)):
-        raise ValueError('Use loopback or configure LOCALAI_SITE_ORIGIN and a TLS certificate for LAN access.')
-    default_port = (urlsplit(origin).port or 443) if origin else 8080
-    port = checked_port(port or os.getenv('PORT', default_port))
-    if origin and port != default_port:
-        raise ValueError('PORT and the HTTPS origin must agree.')
+    bind, port = listener(origin, host, port)
     uds = os.getenv('LOCALAI_SOCKET') or None
     if uds and (origin or os.name != 'posix' or not Path(uds).is_absolute() or Path(uds).is_symlink()):
         raise ValueError('LOCALAI_SOCKET requires an absolute, private Unix socket path in local mode.')
     tls = {}
     if origin:
-        for arg, key in [('ssl_certfile', 'LOCALAI_TLS_CERT'), ('ssl_keyfile', 'LOCALAI_TLS_KEY')]:
-            path = Path(os.getenv(key, '')).expanduser().resolve()
-            if not path.is_file() or any(
-                path.is_relative_to(ROOT / folder) for folder in ('build', 'static', 'backend/open_webui/static')
-            ):
-                raise ValueError(f'Set {key} to a file outside all served directories.')
-            tls[arg] = str(path)
+        tls, _ = lan_certificate(ROOT, origin)
     if os.name == 'posix':
         # Uvicorn replays SIGTERM after its lifespan hooks. Unwind the context
         # manager so the independent model runner never survives normal shutdown.
