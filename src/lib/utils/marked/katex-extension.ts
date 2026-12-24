@@ -179,7 +179,7 @@ function katexTokenizer(src, tokens, displayMode: boolean) {
 function inlineKatex(options) {
 	return {
 		name: 'inlineKatex',
-		level: 'inline',
+		level: 'inline' as const,
 		start(src) {
 			return katexStart(src, false);
 		},
@@ -195,7 +195,7 @@ function inlineKatex(options) {
 function blockKatex(options) {
 	return {
 		name: 'blockKatex',
-		level: 'block',
+		level: 'block' as const,
 		start(src) {
 			return katexStart(src, true);
 		},

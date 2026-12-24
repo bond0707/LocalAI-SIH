@@ -6,7 +6,8 @@
 	import fileSaver from 'file-saver';
 	const { saveAs } = fileSaver;
 
-	import { marked, type Token } from 'marked';
+	import { marked, type Token, type Tokens } from 'marked';
+	import { chatTableCsv } from '$lib/utils/chatTableCsv';
 	import { copyToClipboard, unescapeHtml } from '$lib/utils';
 	import { resolveChatMessageToolCall } from '$lib/apis/chats';
 
@@ -34,7 +35,7 @@
 	export let tokens: Token[];
 	export let top = true;
 	export let attributes = {};
-	export let sourceIds = [];
+	export let sourceIds: string[] = [];
 
 	export let done = true;
 
@@ -49,11 +50,14 @@
 	export let allowEmbeds = true;
 
 	export let onSave: Function = () => {};
-	export let onUpdate: Function = () => {};
-	export let onPreview: Function = () => {};
+	export let onUpdate = (
+		_token: { lang?: string; raw?: string; text?: string },
+		_codeBlockId?: string
+	) => {};
+	export let onPreview = (_value: string) => {};
 
 	export let onTaskClick: Function = () => {};
-	export let onSourceClick: Function = () => {};
+	export let onSourceClick = (_id: string | number) => {};
 	export let onToolCallResolved: Function = () => {};
 
 	const headerComponent = (depth: number) => {
@@ -68,7 +72,7 @@
 
 	const getDisplayTokens = (tokenList: Token[] = []) => {
 		const displayTokens = [];
-		let detailGroup = [];
+		let detailGroup: Token[] = [];
 
 		const flushDetailGroup = () => {
 			if (detailGroup.length > 1) {
@@ -97,8 +101,8 @@
 		return displayTokens;
 	};
 
-	const getDetailTextContent = (token) => {
-		return decode(token?.text || '')
+	const getDetailTextContent = (text?: string) => {
+		return decode(text || '')
 			.replace(/<summary>.*?<\/summary>/gi, '')
 			.trim();
 	};
@@ -136,46 +140,15 @@
 		displayTokens.length === 1 &&
 		(displayTokens[0]?.type === 'paragraph' || displayTokens[0]?.type === 'text');
 
-	const exportTableToCSVHandler = (token, tokenIdx = 0) => {
-		console.log('Exporting table to CSV');
+	const isTable = (token: Token): token is Tokens.Table =>
+		token.type === 'table' && Array.isArray(token.header) && Array.isArray(token.rows);
 
-		// Extract header row text, decode HTML entities, and escape for CSV.
-		const header = token.header.map(
-			(headerCell) => `"${decode(headerCell.text).replace(/"/g, '""')}"`
-		);
-
-		// Create an array for rows that will hold the mapped cell text.
-		const rows = token.rows.map((row) =>
-			row.map((cell) => {
-				// Map tokens into a single text
-				const cellContent = cell.tokens.map((token) => token.text).join('');
-				// Decode HTML entities and escape double quotes, wrap in double quotes
-				return `"${decode(cellContent).replace(/"/g, '""')}"`;
-			})
-		);
-
-		// Combine header and rows
-		const csvData = [header, ...rows];
-
-		// Join the rows using commas (,) as the separator and rows using newline (\n).
-		const csvContent = csvData.map((row) => row.join(',')).join('\n');
-
-		// Log rows and CSV content to ensure everything is correct.
-		console.log(csvData);
-		console.log(csvContent);
-
-		// To handle Unicode characters, you need to prefix the data with a BOM:
-		const bom = '\uFEFF'; // BOM for UTF-8
-
-		// Create a new Blob prefixed with the BOM to ensure proper Unicode encoding.
-		const blob = new Blob([bom + csvContent], { type: 'text/csv;charset=UTF-8' });
-
-		// Use FileSaver.js's saveAs function to save the generated CSV file.
+	const exportTableToCSVHandler = (token: Tokens.Table, tokenIdx = 0) => {
+		const blob = new Blob([chatTableCsv(token)], { type: 'text/csv;charset=UTF-8' });
 		saveAs(blob, `table-${id}-${tokenIdx}.csv`);
 	};
 </script>
 
-<!-- {JSON.stringify(tokens)} -->
 {#each displayTokens as token, tokenIdx (tokenIdx)}
 	{#if token.type === 'hr'}
 		<hr class="border-gray-50 dark:border-gray-850/30" />
@@ -183,7 +156,7 @@
 		<svelte:element this={headerComponent(token.depth)} dir="auto">
 			<MarkdownInlineTokens
 				id={`${id}-${tokenIdx}-h`}
-				tokens={token.tokens}
+				tokens={token.tokens ?? []}
 				{done}
 				{sourceIds}
 				{onSourceClick}
@@ -215,7 +188,7 @@
 		{:else}
 			{token.text}
 		{/if}
-	{:else if token.type === 'table'}
+	{:else if isTable(token)}
 		<div class="relative w-full group mb-2">
 			<div class="scrollbar-hidden relative overflow-x-auto max-w-full">
 				<table
@@ -289,6 +262,7 @@
 
 				<Tooltip content={$i18n.t('Export to CSV')}>
 					<button
+						aria-label={$i18n.t('Export to CSV')}
 						class="p-1 rounded-lg bg-transparent transition"
 						on:click={(e) => {
 							e.stopPropagation();
@@ -340,7 +314,7 @@
 										tokenIdx: tokenIdx,
 										item: item,
 										itemIdx: itemIdx,
-										checked: e.target.checked
+										checked: e.currentTarget.checked
 									});
 								}}
 							/>
@@ -380,7 +354,7 @@
 										tokenIdx: tokenIdx,
 										item: item,
 										itemIdx: itemIdx,
-										checked: e.target.checked
+										checked: e.currentTarget.checked
 									});
 								}}
 							/>
@@ -436,13 +410,13 @@
 		>
 			<div slot="content">
 				{#each token.items as detailToken, detailIdx}
-					{@const textContent = getDetailTextContent(detailToken)}
+					{@const textContent = getDetailTextContent(detailToken.text)}
 
 					{#if detailToken?.attributes?.type === 'tool_calls'}
 						<ToolCallDisplay
 							id={`${id}-${tokenIdx}-${detailIdx}-tc`}
 							attributes={detailToken.attributes}
-							resultContent={getDetailTextContent(detailToken)}
+							resultContent={getDetailTextContent(detailToken.text)}
 							grouped={true}
 							resolvable={!!chatId && !!messageId && save}
 							resolving={resolvingCallId === detailToken.attributes?.id}
@@ -495,14 +469,14 @@
 			</div>
 		</ConsecutiveDetailsGroup>
 	{:else if token.type === 'details'}
-		{@const textContent = getDetailTextContent(token)}
+		{@const textContent = getDetailTextContent(token.text)}
 
 		{#if token?.attributes?.type === 'tool_calls'}
 			<!-- Tool calls have dedicated handling with ToolCallDisplay component -->
 			<ToolCallDisplay
 				id={`${id}-${tokenIdx}-tc`}
 				attributes={token.attributes}
-				resultContent={getDetailTextContent(token)}
+				resultContent={getDetailTextContent(token.text)}
 				resolvable={!!chatId && !!messageId && save}
 				resolving={resolvingCallId === token.attributes?.id}
 				onResolve={(approved) => resolveToolCall(token.attributes?.id ?? '', approved)}
@@ -583,7 +557,7 @@
 	{:else if token.type === 'text'}
 		{#if top}
 			<p class={singlePlainBlock ? '!my-0' : ''}>
-				{#if token.tokens}
+				{#if 'tokens' in token && token.tokens}
 					<MarkdownInlineTokens
 						id={`${id}-${tokenIdx}-t`}
 						tokens={token.tokens}
@@ -595,7 +569,7 @@
 					{unescapeHtml(token.text)}
 				{/if}
 			</p>
-		{:else if token.tokens}
+		{:else if 'tokens' in token && token.tokens}
 			<MarkdownInlineTokens
 				id={`${id}-${tokenIdx}-p`}
 				tokens={token.tokens ?? []}

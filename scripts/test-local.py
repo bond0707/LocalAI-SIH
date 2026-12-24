@@ -6,6 +6,7 @@ daemon. The server, accounts, keys, test input, logs and database are temporary.
 
 import argparse
 import base64
+import csv
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
@@ -37,6 +38,7 @@ PRIVATE_VALUES = (
     'Private system example',
     'Remember the test code ROSE',
     'Pump 402 test sheet.',
+    'Local table 85c1',
     'Local test collection',
     'operator@example.com',
     'member@example.com',
@@ -894,6 +896,7 @@ print("Sandbox result", total)"""
             'id': 'question',
             'role': 'user',
             'content': 'Compute six times seven.',
+            'files': [{'id': 'test-file', 'type': 'file', 'name': 'cancel-example.txt', 'size': 12}],
             'models': [CHAT],
             'timestamp': now,
             'parentId': None,
@@ -902,7 +905,12 @@ print("Sandbox result", total)"""
         {
             'id': 'answer',
             'role': 'assistant',
-            'content': f'{fence}python\n{code}\n{fence}\n\n[External example](https://outside.invalid/test)',
+            'content': (
+                f'{fence}python\n{code}\n{fence}\n\n'
+                '[External example](https://outside.invalid/test) '
+                'Report **[2]** and [3#part]. Both [2,3]. Missing [99].\n\n'
+                '| Name | Value |\n|---|---|\n| Local table 85c1 | =1+1 |\n| Café | -14 |'
+            ),
             'model': CHAT,
             'modelName': CHAT,
             'modelIdx': 0,
@@ -912,6 +920,13 @@ print("Sandbox result", total)"""
                 'source': {'name': 'https://outside.invalid/saved', 'embed_url': 'https://outside.invalid/frame'},
                 'document': ['Offline excerpt'],
                 'metadata': [{'source': 'https://outside.invalid/saved', 'html': True}],
+            }, {
+                'source': {'name': 'report.pdf'},
+                'document': ['First file excerpt', 'Second file excerpt'],
+                'metadata': [
+                    {'file_id': 'file-a', 'source': 'report.pdf'},
+                    {'file_id': 'file-b', 'source': 'report.pdf'},
+                ],
             }],
             'parentId': 'question',
             'childrenIds': [],
@@ -952,7 +967,43 @@ print("Sandbox result", total)"""
     page.goto(base + '/c/' + chat.json()['id'], wait_until='domcontentloaded')
     page.get_by_text('External example', exact=True).first.wait_for()
     assert not page.locator('a[href*="outside.invalid"]').count()
-    page.get_by_role('button', name='Toggle 1 source').click()
+    original = page.get_by_text('cancel-example.txt', exact=True).first
+    original.wait_for()
+    page.get_by_text('Compute six times seven.', exact=True).first.hover()
+    page.locator('button.edit-user-message-button').first.click()
+    original.hover()
+    page.get_by_role('button', name='Remove File', exact=True).first.click()
+    original.wait_for(state='hidden')
+    page.locator('#close-edit-message-button').click()
+    original.wait_for()
+    saved = page.request.get(base + '/api/v1/chats/' + chat.json()['id']).json()['chat']
+    assert saved['history']['messages']['question']['files'][0]['name'] == 'cancel-example.txt'
+    print('PASS cancel restores the attachment and leaves the saved message unchanged')
+
+    close_source = page.get_by_role('button', name='Close citation modal')
+    for index, excerpt in enumerate(('First file excerpt', 'Second file excerpt')):
+        page.get_by_role('button', name=f'View source: {index + 2} · report.pdf', exact=True).click()
+        page.get_by_text(excerpt, exact=True).first.wait_for()
+        close_source.click()
+        close_source.wait_for(state='hidden')
+    page.get_by_text('[99]', exact=True).first.wait_for()
+    page.get_by_role('button', name='Toggle 2 sources').click()
+    group = page.get_by_role('dialog', name='Sources')
+    group.get_by_role('button', name='View source: 3 · report.pdf').click()
+    page.get_by_text('Second file excerpt', exact=True).first.wait_for()
+    close_source.click()
+    close_source.wait_for(state='hidden')
+    print('PASS inline and grouped citations distinguish same-name files and preserve missing references')
+
+    page.get_by_text('Local table 85c1', exact=True).first.hover()
+    with page.expect_download() as table:
+        page.get_by_role('button', name='Export to CSV').first.click()
+    with table.value.path().open(encoding='utf-8-sig', newline='') as exported:
+        assert list(csv.reader(exported)) == [
+            ['Name', 'Value'], ['Local table 85c1', "'=1+1"], ['Café', '-14']
+        ]
+    print('PASS local CSV export preserves text and signed numbers and quotes formula-like content')
+    page.get_by_role('button', name='Toggle 3 sources').click()
     page.get_by_role('button', name='View source: https://outside.invalid/saved').click()
     page.get_by_text('Offline excerpt', exact=True).first.wait_for()
     assert not page.locator('a[href*="outside.invalid"], img[src*="google.com"], iframe[src*="outside.invalid"]').count()

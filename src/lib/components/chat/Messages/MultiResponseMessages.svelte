@@ -37,8 +37,6 @@
 	export let updateChat: Function;
 	export let editMessage: Function;
 	export let saveMessage: Function;
-	export let rateMessage: Function;
-	export let actionMessage: Function;
 
 	export let submitMessage: Function;
 	export let deleteMessage: Function;
@@ -48,7 +46,7 @@
 	export let mergeResponses: Function;
 
 	export let addMessages: Function;
-	export let onToolCallResolved: Function = () => {};
+	export let onToolCallResolved = (_event: unknown) => {};
 	export let forkHandler: Function | null = null;
 
 	export let triggerScroll: Function;
@@ -317,9 +315,7 @@
 									{updateChat}
 									{editMessage}
 									{saveMessage}
-									{rateMessage}
 									{deleteMessage}
-									{actionMessage}
 									{submitMessage}
 									{continueResponse}
 									regenerateResponse={async (message, prompt = null) => {
@@ -380,10 +376,8 @@
 										{updateChat}
 										{editMessage}
 										{saveMessage}
-										{rateMessage}
 										{deleteMessage}
 										{allowDelete}
-										{actionMessage}
 										{submitMessage}
 										{continueResponse}
 										regenerateResponse={async (message, prompt = null) => {

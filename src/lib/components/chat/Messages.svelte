@@ -36,11 +36,10 @@
 	export let regenerateResponse: Function;
 	export let mergeResponses: Function;
 
-	export let chatActionHandler: Function;
 	export let showMessage: Function = () => {};
 	export let submitMessage: Function = () => {};
 	export let addMessages: Function = () => {};
-	export let onToolCallResolved: Function = () => {};
+	export let onToolCallResolved = (_event: unknown) => {};
 	export let forkHandler: Function | null = null;
 
 	export let readOnly = false;
@@ -341,15 +340,6 @@
 		}
 	};
 
-	const rateMessage = async (messageId, rating) => {
-		history.messages[messageId].annotation = {
-			...history.messages[messageId].annotation,
-			rating: rating
-		};
-
-		await updateChat();
-	};
-
 	const editMessage = async (messageId, { content, files, output = undefined }, submit = true) => {
 		if ((selectedModels ?? []).filter((id) => id).length === 0) {
 			toast.error($i18n.t('Model not selected'));
@@ -435,10 +425,6 @@
 				await updateChat();
 			}
 		}
-	};
-
-	const actionMessage = async (actionId, message, event = null) => {
-		await chatActionHandler(chatId, actionId, message.model, message.id, event);
 	};
 
 	const saveMessage = async (messageId, message) => {
@@ -554,8 +540,6 @@
 								{updateChat}
 								{editMessage}
 								{deleteMessage}
-								{rateMessage}
-								{actionMessage}
 								{saveMessage}
 								{submitMessage}
 								{regenerateResponse}

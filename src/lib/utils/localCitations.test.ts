@@ -12,6 +12,21 @@ describe('stored citations', () => {
 			{ document: 'body', metadata: { page: 2 }, distance: 0.7 }
 		]);
 	});
+	it('keeps same-name files separate and preserves order when source metadata is missing', () => {
+		const groups = groupSources([
+			{ source: { name: 'Report', id: 'old' }, document: ['No metadata'] },
+			{
+				document: ['First', 'Other', 'Last'],
+				metadata: [
+					{ file_id: 'a', source: 'report.pdf' },
+					{ file_id: 'b', source: 'report.pdf' },
+					{ file_id: 'a', source: 'report.pdf' }
+				]
+			}
+		]);
+		expect(groups.map((entry) => entry.id)).toEqual(['old', 'a', 'b']);
+		expect(groups[1].documents.map((entry) => entry.document)).toEqual(['First', 'Last']);
+	});
 	it('only creates an app path from a file identifier', () => {
 		expect(citationPath({ file_id: 'local-id', page: 0 })).toBe('/files/local-id/content#page=1');
 		expect(citationPath({ source: 'https://outside.invalid' })).toBeNull();

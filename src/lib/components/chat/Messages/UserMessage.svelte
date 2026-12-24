@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { chatTextDirection } from '$lib/stores';
 	import { toast } from 'svelte-sonner';
 	import { tick, getContext, onMount } from 'svelte';
 
@@ -50,7 +51,14 @@
 
 	let edit = false;
 	let editedContent = '';
-	let editedFiles = [];
+	let editedFiles: {
+		type: string;
+		url?: string;
+		content_type?: string;
+		name?: string;
+		size?: number;
+		status?: string;
+	}[] = [];
 
 	let messageEditTextAreaElement: HTMLTextAreaElement;
 	let editScrollContainer: HTMLDivElement;
@@ -67,7 +75,7 @@
 			}
 		}
 	}
-	const copyToClipboard = async (text) => {
+	const copyToClipboard = async (text: string) => {
 		const res = await _copyToClipboard(text);
 		if (res) {
 			toast.success($i18n.t('Copying to clipboard was successful!'));
@@ -77,13 +85,13 @@
 	const editMessageHandler = async () => {
 		edit = true;
 		editedContent = message?.content ?? '';
-		editedFiles = message.files;
+		editedFiles = Array.isArray(message.files) ? [...message.files] : [];
 
 		await tick();
 
 		if (messageEditTextAreaElement) {
 			const messagesContainer = document.getElementById('messages-container');
-			const savedScrollTop = messagesContainer?.scrollTop;
+			const savedScrollTop = messagesContainer?.scrollTop ?? 0;
 
 			messageEditTextAreaElement.style.height = '';
 			messageEditTextAreaElement.style.height = `${messageEditTextAreaElement.scrollHeight}px`;
@@ -131,7 +139,7 @@
 
 <div
 	class=" flex w-full user-message group"
-	dir={$settings.chatDirection}
+	dir={$chatTextDirection}
 	id="message-{message.id}"
 	style="scroll-margin-top: 3rem;"
 >
@@ -175,7 +183,7 @@
 				{#if message.files}
 					<div
 						class="mb-1 w-full flex flex-col justify-end overflow-x-auto gap-1 flex-wrap"
-						dir={$settings?.chatDirection ?? 'auto'}
+						dir={$chatTextDirection}
 					>
 						{#each message.files as file}
 							{@const fileUrl =
@@ -189,9 +197,9 @@
 									<FileItem
 										item={file}
 										url={file.url}
-										name={file.name}
+										name={file.name ?? $i18n.t('File')}
 										type={file.type}
-										size={file?.size}
+										size={file.size ?? 0}
 										small={true}
 									/>
 								{/if}
@@ -249,9 +257,9 @@
 								{:else}
 									<FileItem
 										item={file}
-										name={file.name}
+										name={file.name ?? $i18n.t('File')}
 										type={file.type}
-										size={file?.size}
+										size={file.size ?? 0}
 										loading={file.status === 'uploading'}
 										dismissible={true}
 										edit={true}
@@ -259,9 +267,6 @@
 											editedFiles.splice(fileIdx, 1);
 
 											editedFiles = editedFiles;
-										}}
-										on:click={() => {
-											console.log(file);
 										}}
 									/>
 								{/if}
@@ -277,11 +282,11 @@
 							bind:value={editedContent}
 							on:input={(e) => {
 								const messagesContainer = document.getElementById('messages-container');
-								const savedScrollTop = messagesContainer?.scrollTop;
+								const savedScrollTop = messagesContainer?.scrollTop ?? 0;
 								const savedInnerScroll = editScrollContainer?.scrollTop;
 
-								e.target.style.height = '';
-								e.target.style.height = `${e.target.scrollHeight}px`;
+								e.currentTarget.style.height = '';
+								e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
 
 								if (messagesContainer) messagesContainer.scrollTop = savedScrollTop;
 								if (editScrollContainer) editScrollContainer.scrollTop = savedInnerScroll;
@@ -365,7 +370,7 @@
 					{#if timerExpanded}
 						<div
 							class="mt-2 ml-3 whitespace-pre-wrap break-words border-l border-gray-100 pl-3 text-[0.78125rem] leading-relaxed text-gray-600 dark:border-white/10 dark:text-gray-400"
-							dir={$settings?.chatDirection ?? 'auto'}
+							dir={$chatTextDirection}
 						>
 							{message.content}
 						</div>
@@ -396,7 +401,7 @@
 								{:else}
 									<div
 										class="whitespace-pre-wrap text-[0.9375rem]"
-										dir={$settings?.chatDirection ?? 'auto'}
+										dir={$chatTextDirection}
 									>
 										{message.content}
 									</div>
@@ -467,15 +472,15 @@
 											min="1"
 											max={siblings.length}
 											on:focus={(e) => {
-												e.target.select();
+												e.currentTarget.select();
 											}}
 											on:blur={(e) => {
-												gotoMessage(message, e.target.value - 1);
+												if (e.currentTarget.validity.valid && e.currentTarget.value) gotoMessage(message, e.currentTarget.valueAsNumber - 1);
 												messageIndexEdit = false;
 											}}
 											on:keydown={(e) => {
 												if (e.key === 'Enter') {
-													gotoMessage(message, e.target.value - 1);
+													if (e.currentTarget.validity.valid && e.currentTarget.value) gotoMessage(message, e.currentTarget.valueAsNumber - 1);
 													messageIndexEdit = false;
 												}
 											}}
@@ -491,7 +496,7 @@
 
 											await tick();
 											const input = document.getElementById(`message-index-input-${message.id}`);
-											if (input) {
+											if (input instanceof HTMLInputElement) {
 												input.focus();
 												input.select();
 											}
@@ -656,15 +661,15 @@
 											min="1"
 											max={siblings.length}
 											on:focus={(e) => {
-												e.target.select();
+												e.currentTarget.select();
 											}}
 											on:blur={(e) => {
-												gotoMessage(message, e.target.value - 1);
+												if (e.currentTarget.validity.valid && e.currentTarget.value) gotoMessage(message, e.currentTarget.valueAsNumber - 1);
 												messageIndexEdit = false;
 											}}
 											on:keydown={(e) => {
 												if (e.key === 'Enter') {
-													gotoMessage(message, e.target.value - 1);
+													if (e.currentTarget.validity.valid && e.currentTarget.value) gotoMessage(message, e.currentTarget.valueAsNumber - 1);
 													messageIndexEdit = false;
 												}
 											}}
@@ -680,7 +685,7 @@
 
 											await tick();
 											const input = document.getElementById(`message-index-input-${message.id}`);
-											if (input) {
+											if (input instanceof HTMLInputElement) {
 												input.focus();
 												input.select();
 											}

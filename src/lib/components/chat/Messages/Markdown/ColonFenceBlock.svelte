@@ -16,9 +16,9 @@
 	export let editCodeBlock: boolean = true;
 	export let sourceIds: string[] = [];
 	export let onTaskClick: Function = () => {};
-	export let onSourceClick: Function = () => {};
+	export let onSourceClick = (_id: string | number) => {};
 
-	$: fenceType = token.fenceType ?? 'default';
+	$: fenceType = String(token.fenceType ?? 'default');
 	$: attributes = token.attributes ?? {};
 
 	$: label =

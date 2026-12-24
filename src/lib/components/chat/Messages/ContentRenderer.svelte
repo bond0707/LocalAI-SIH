@@ -1,4 +1,7 @@
-<script>
+<script lang="ts">
+	import type { Model } from '$lib/stores';
+	import { groupSources, type ChatSource } from '$lib/utils/localCitations';
+	import type { OutputItem } from './structuredOutput';
 	import { onDestroy, onMount, tick, getContext } from 'svelte';
 	const i18n = getContext('i18n');
 
@@ -14,14 +17,14 @@
 		showEmbeds
 	} from '$lib/stores';
 	import FloatingButtons from '../ContentRenderer/FloatingButtons.svelte';
-	import { createMessagesList, replaceOutsideCode } from '$lib/utils';
+	import { replaceOutsideCode } from '$lib/utils';
 
 	/**
 	 * Extracts all top-level <details>...</details> blocks from content,
 	 * handling nested <details> via depth tracking.
 	 * Returns { detailsContent, plainContent }.
 	 */
-	const extractDetailsBlocks = (text) => {
+	const extractDetailsBlocks = (text: string) => {
 		const blocks = [];
 		let remaining = text;
 		let result = '';
@@ -67,20 +70,14 @@
 		};
 	};
 
-	export let id;
+	export let id: string;
 	export let chatId = '';
-	export let content;
-	/** @type {import('./structuredOutput').OutputItem[]} */
-	export let output = [];
-
-	export let history;
-	export let messageId;
-
-	export let selectedModels = [];
-
+	export let content = '';
+	export let output: OutputItem[] = [];
+	export let messageId: string;
 	export let done = true;
-	export let model = null;
-	export let sources = null;
+	export let model: Model | null = null;
+	export let sources: ChatSource[] = [];
 
 	export let save = false;
 	export let preview = false;
@@ -90,42 +87,22 @@
 	export let editCodeBlock = true;
 	export let topPadding = false;
 
-	export let onSave = (e) => {};
-	export let onSourceClick = (e) => {};
-	export let onTaskClick = (e) => {};
-	export let onToolCallResolved = (e) => {};
-	export let onSetInputText = (text) => {};
+	export let onSave = (e: { raw: string; oldContent: string; newContent: string }) => {};
+	export let onSourceClick = (e: string | number) => {};
+	export let onTaskClick = (e: unknown) => {};
+	export let onToolCallResolved = (e: unknown) => {};
+	export let onSetInputText = (text: string) => {};
 
-	let contentContainerElement;
-	let floatingButtonsElement;
+	let contentContainerElement: HTMLDivElement;
+	let floatingButtonsElement: FloatingButtons | undefined;
 
-	let sourceIds = [];
-	$: getSourceIds(sources);
+	// Use the same grouping and order as the source modal.
+	$: sourceIds =
+		model?.info?.meta?.capabilities?.citations === false
+			? []
+			: groupSources(sources).map((source) => source.name);
 
-	const getSourceIds = (sources) => {
-		const result = [];
-		for (const source of sources ?? []) {
-			for (let index = 0; index < (source.document ?? []).length; index++) {
-				if (model?.info?.meta?.capabilities?.citations == false) {
-					result.push('N/A');
-					continue;
-				}
-				const metadata = source.metadata?.[index];
-				const id = metadata?.source ?? 'N/A';
-				if (metadata?.name) {
-					result.push(metadata.name);
-				} else if (id.startsWith('http://') || id.startsWith('https://')) {
-					result.push(id);
-				} else {
-					result.push(source?.source?.name ?? id);
-				}
-			}
-		}
-		sourceIds = [...new Set(result)];
-	};
-
-	/** @param {string} messageContent */
-	const formatMessageContent = (messageContent) =>
+	const formatMessageContent = (messageContent: string) =>
 		model?.info?.meta?.capabilities?.citations == false
 			? replaceOutsideCode(messageContent, (segment) =>
 					segment.replace(/\s*(\[(?:\d+(?:#[^,\]\s]+)?(?:,\s*\d+(?:#[^,\]\s]+)?)*)\])+/g, '')
@@ -136,51 +113,45 @@
 
 	const hasClosingCodeFence = (raw = '') => /(?:^|\n)```[ \t]*$/.test(raw.trimEnd());
 
-	const markdownUpdateHandler = /** @type {any} */ (
-		async (
-			/** @type {{ lang?: string; raw?: string; text?: string }} */ token,
-			codeBlockId = ''
-		) => {
-			const { lang = '', raw = '', text: code = '' } = token;
-			const normalizedLang = lang.toLowerCase();
-			const isArtifact =
-				['html', 'svg'].includes(normalizedLang) ||
-				(normalizedLang === 'xml' && code.toLowerCase().includes('<svg'));
-			const artifactId = codeBlockId || `${normalizedLang}:${raw}`;
+	const markdownUpdateHandler = async (
+		token: { lang?: string; raw?: string; text?: string },
+		codeBlockId = ''
+	) => {
+		const { lang = '', raw = '', text: code = '' } = token;
+		const normalizedLang = lang.toLowerCase();
+		const isArtifact =
+			['html', 'svg'].includes(normalizedLang) ||
+			(normalizedLang === 'xml' && code.toLowerCase().includes('<svg'));
+		const artifactId = codeBlockId || `${normalizedLang}:${raw}`;
 
-			if (
-				($settings?.detectArtifacts ?? true) &&
-				!compactPreview &&
-				isArtifact &&
-				hasClosingCodeFence(raw) &&
-				!autoOpenedArtifactIds.has(artifactId) &&
-				!$mobile &&
-				$currentChatId
-			) {
-				autoOpenedArtifactIds.add(artifactId);
-				await tick();
-				showArtifacts.set(true);
-				showControls.set(true);
-			}
-		}
-	);
-
-	const previewHandler = /** @type {any} */ (
-		async (/** @type {string} */ value) => {
-			console.log('Preview', value);
-			await artifactCode.set(/** @type {any} */ (value));
-			await showControls.set(true);
-			await showArtifacts.set(true);
-			await showEmbeds.set(false);
-		}
-	);
-
-	const updateButtonPosition = (event) => {
-		const buttonsContainerElement = document.getElementById(`floating-buttons-${id}`);
 		if (
-			!contentContainerElement?.contains(event.target) &&
-			!buttonsContainerElement?.contains(event.target)
+			($settings?.detectArtifacts ?? true) &&
+			!compactPreview &&
+			isArtifact &&
+			hasClosingCodeFence(raw) &&
+			!autoOpenedArtifactIds.has(artifactId) &&
+			!$mobile &&
+			$currentChatId
 		) {
+			autoOpenedArtifactIds.add(artifactId);
+			await tick();
+			showArtifacts.set(true);
+			showControls.set(true);
+		}
+	};
+
+	const previewHandler = async (value: string) => {
+		artifactCode.set(value);
+		await showControls.set(true);
+		await showArtifacts.set(true);
+		await showEmbeds.set(false);
+	};
+
+	const updateButtonPosition = (event: MouseEvent) => {
+		const target = event.target;
+		if (!(target instanceof Node)) return;
+		const buttonsContainerElement = document.getElementById(`floating-buttons-${id}`);
+		if (!contentContainerElement?.contains(target) && !buttonsContainerElement?.contains(target)) {
 			closeFloatingButtons();
 			return;
 		}
@@ -188,11 +159,11 @@
 		setTimeout(async () => {
 			await tick();
 
-			if (!contentContainerElement?.contains(event.target)) return;
+			if (!contentContainerElement?.contains(target)) return;
 
 			let selection = window.getSelection();
 
-			if (selection.toString().trim().length > 0) {
+			if (selection && selection.rangeCount > 0 && selection.toString().trim().length > 0) {
 				const range = selection.getRangeAt(0);
 				const rect = range.getBoundingClientRect();
 
@@ -242,7 +213,7 @@
 		}
 	};
 
-	const keydownHandler = (e) => {
+	const keydownHandler = (e: KeyboardEvent) => {
 		if (e.key === 'Escape') {
 			closeFloatingButtons();
 		}

@@ -37,8 +37,8 @@ export function groupSources(sources: ChatSource[]): LocalCitation[] {
 			const metadata = source.metadata?.[index] ?? {};
 			const distance = source.distances?.[index];
 			// Within the same citation there could be multiple documents.
-			const id = String(metadata.source ?? metadata.file_id ?? source.source?.id ?? 'N/A');
-			const name = String(metadata.name || source.source?.name || id);
+			const id = String(metadata.file_id ?? metadata.source ?? source.source?.id ?? 'N/A');
+			const name = String(metadata.name || source.source?.name || metadata.source || id);
 			const group = groups.get(id) ?? { id, name, documents: [] as CitationDocument[] };
 			group.documents.push({
 				document,

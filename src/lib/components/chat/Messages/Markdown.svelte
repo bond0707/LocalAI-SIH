@@ -1,5 +1,5 @@
-<script context="module">
-	import { marked } from 'marked';
+<script context="module" lang="ts">
+	import { marked, type Token } from 'marked';
 
 	import markedExtension from '$lib/utils/marked/extension';
 	import markedKatexExtension from '$lib/utils/marked/katex-extension';
@@ -15,8 +15,8 @@
 
 	marked.use(markedKatexExtension(options));
 	marked.use(markedExtension(options));
-	marked.use(citationExtension(options));
-	marked.use(footnoteExtension(options));
+	marked.use(citationExtension());
+	marked.use(footnoteExtension());
 	marked.use(colonFenceExtension(options));
 	marked.use(disableSingleTilde);
 	marked.use({
@@ -28,19 +28,19 @@
 	});
 </script>
 
-<script>
+<script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { replaceTokens, processResponseContent } from '$lib/utils';
-	import { user } from '$lib/stores';
+	import { user, type Model } from '$lib/stores';
 
 	import MarkdownTokens from './Markdown/MarkdownTokens.svelte';
 
 	export let id = '';
 	export let chatId = '';
 	export let messageId = '';
-	export let content;
+	export let content = '';
 	export let done = true;
-	export let model = null;
+	export let model: Model | null = null;
 	export let save = false;
 	export let preview = false;
 	export let compactPreview = false;
@@ -50,19 +50,20 @@
 	export let topPadding = false;
 	export let allowEmbeds = true;
 
-	export let sourceIds = [];
+	export let sourceIds: string[] = [];
 
-	export let onSave = () => {};
-	export let onUpdate = () => {};
+	export let onSave = (_edit: { raw: string; oldContent: string; newContent: string }) => {};
+	export let onUpdate = (
+		_token: { lang?: string; raw?: string; text?: string },
+		_codeBlockId?: string
+	) => {};
+	export let onPreview = (_value: string) => {};
+	export let onSourceClick = (_id: string | number) => {};
+	export let onTaskClick = (_event: unknown) => {};
+	export let onToolCallResolved = (_event: unknown) => {};
 
-	export let onPreview = () => {};
-
-	export let onSourceClick = () => {};
-	export let onTaskClick = () => {};
-	export let onToolCallResolved = () => {};
-
-	let tokens = [];
-	let pendingUpdate = null;
+	let tokens: Token[] = [];
+	let pendingUpdate: number | null = null;
 	let lastContent = '';
 	let lastParsedContent = '';
 
@@ -77,27 +78,30 @@
 		tokens = marked.lexer(processed);
 	};
 
-	const updateHandler = (content) => {
-		if (content) {
-			if (done) {
-				cancelAnimationFrame(pendingUpdate);
+	const cancelPendingUpdate = () => {
+		if (pendingUpdate !== null) cancelAnimationFrame(pendingUpdate);
+		pendingUpdate = null;
+	};
+
+	const updateHandler = (text: string, finished: boolean) => {
+		if (!text) {
+			cancelPendingUpdate();
+			lastContent = lastParsedContent = '';
+			tokens = [];
+		} else if (finished) {
+			cancelPendingUpdate();
+			parseTokens();
+		} else if (pendingUpdate === null) {
+			// Coalesce streaming updates while showing the final result immediately.
+			pendingUpdate = requestAnimationFrame(() => {
 				pendingUpdate = null;
 				parseTokens();
-			} else if (!pendingUpdate) {
-				pendingUpdate = requestAnimationFrame(() => {
-					pendingUpdate = null;
-					parseTokens();
-				});
-			}
+			});
 		}
 	};
 
-	$: updateHandler(content);
-
-	// Throttle parsing to once per animation frame while streaming
-	onDestroy(() => {
-		cancelAnimationFrame(pendingUpdate);
-	});
+	$: updateHandler(content, done);
+	onDestroy(cancelPendingUpdate);
 </script>
 
 {#key id}

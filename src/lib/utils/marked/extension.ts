@@ -95,7 +95,7 @@ function detailsRenderer(token: any) {
 function detailsExtension() {
 	return {
 		name: 'details',
-		level: 'block',
+		level: 'block' as const,
 		start: detailsStart,
 		tokenizer: detailsTokenizer,
 		renderer: detailsRenderer
@@ -105,7 +105,7 @@ function detailsExtension() {
 function underlineExtension() {
 	return {
 		name: 'underline',
-		level: 'inline',
+		level: 'inline' as const,
 		start: (src: string) => src.indexOf('<u>'),
 		tokenizer(this: any, src: string) {
 			const match = /^<u>([\s\S]+?)<\/u>/.exec(src);

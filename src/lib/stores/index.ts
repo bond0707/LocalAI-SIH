@@ -109,6 +109,10 @@ export const pyodideWorker: Writable<Worker | null> = writable(null);
 export const banners: Writable<Banner[]> = writable([]);
 
 export const settings: Writable<Settings> = writable({});
+// Saved preferences use uppercase LTR / RTL. HTML's dir attribute uses lowercase values.
+export const chatTextDirection = derived(settings, ({ chatDirection }): "ltr" | "rtl" | "auto" =>
+	chatDirection === 'RTL' ? 'rtl' : chatDirection === 'LTR' ? 'ltr' : 'auto'
+);
 
 // Users who never pinned a model follow the admin default, so changes to it keep reaching them
 export const pinnedModels = derived([settings, config], ([$settings, $config]) =>
@@ -152,7 +156,7 @@ export const showFileNavPath: Writable<FileNavOpenRequest | null> = writable(nul
 export const showFileNavDir: Writable<string | null> = writable(null);
 export const selectedTerminalId: Writable<string | null> = writable(null);
 
-export const artifactCode = writable(null);
+export const artifactCode = writable<string | null>(null);
 export const artifactContents = writable(null);
 
 export const embed = writable(null);
@@ -221,7 +225,14 @@ type OllamaModelDetails = {
 	quantization_level: string;
 };
 
+export type FloatingAction = { id: string; label: string; prompt: string; input?: boolean };
+
 type Settings = {
+	showFloatingActionButtons?: boolean;
+	floatingActionButtons?: FloatingAction[];
+	regenerateMenu?: boolean;
+	keepFollowUpPrompts?: boolean;
+	insertFollowUpPrompt?: boolean;
 	pinnedModels?: string[];
 	toolServers?: never[];
 	detectArtifacts?: boolean;

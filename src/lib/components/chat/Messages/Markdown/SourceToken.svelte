@@ -1,80 +1,75 @@
 <script lang="ts">
-	import { LinkPreview } from 'bits-ui';
+	import { getContext } from 'svelte';
+	import { Popover } from 'bits-ui';
+	import type { Tokens } from 'marked';
 	import { decodeString } from '$lib/utils';
 	import Source from './Source.svelte';
 
-	export let id;
-	export let token;
-	export let sourceIds = [];
-	export let onClick: Function = () => {};
+	export let token: Tokens.Generic;
+	export let sourceIds: string[] = [];
+	export let onClick = (_id: string | number) => {};
 
-	let containerElement;
-	let openPreview = false;
+	const i18n = getContext('i18n');
+	let open = false;
 
-	// Helper function to return only the domain from a URL
-	function getDomain(url: string): string {
-		const domain = url.replace('http://', '').replace('https://', '').split(/[/?#]/)[0];
-
-		if (domain.startsWith('www.')) {
-			return domain.slice(4);
+	function sourceName(value: string) {
+		const title = decodeString(value);
+		if (/^https?:\/\//i.test(title)) {
+			try {
+				return new URL(title).host.replace(/^www\./i, '');
+			} catch {
+				return title;
+			}
 		}
-		return domain;
-	}
-
-	// Helper function to check if text is a URL and return the domain
-	function formattedTitle(title: string): string {
-		if (title.startsWith('http')) {
-			return getDomain(title);
-		}
-
 		return title;
 	}
 
-	const getDisplayTitle = (title: string) => {
-		if (!title) return 'N/A';
-		if (title.length > 30) {
-			return title.slice(0, 15) + '...' + title.slice(-10);
-		}
-		return title;
-	};
+	$: ids = Array.isArray(token.ids) ? token.ids : [];
+	$: valid =
+		ids.length > 0 &&
+		ids.every(
+			(id: number) =>
+				Number.isSafeInteger(id) && id >= 1 && id <= sourceIds.length && !!sourceIds[id - 1]
+		);
+	$: sources = valid
+		? ids.map((id: number, index: number) => ({
+				id: token.citationIdentifiers?.[index] ?? id,
+				number: id,
+				title: sourceName(sourceIds[id - 1])
+			}))
+		: [];
+
+	function select(id: string | number) {
+		open = false;
+		onClick(id);
+	}
 </script>
 
-{#if sourceIds}
-	{#if (token?.ids ?? []).length == 1}
-		{@const id = token.ids[0]}
-		{@const identifier = token.citationIdentifiers ? token.citationIdentifiers[0] : id - 1}
-		<Source id={identifier} title={sourceIds[id - 1]} {onClick} />
-	{:else}
-		<LinkPreview.Root openDelay={0} bind:open={openPreview}>
-			<LinkPreview.Trigger>
-				<button
-					aria-label={`${getDisplayTitle(formattedTitle(decodeString(sourceIds[token.ids[0] - 1])))} +${(token?.ids ?? []).length - 1} more sources`}
-					class="text-[0.625rem] w-fit translate-y-[2px] px-2 py-0.5 dark:bg-white/5 dark:text-white/80 dark:hover:text-white bg-gray-50 text-black/80 hover:text-black transition rounded-xl"
-					on:click={() => {
-						openPreview = !openPreview;
-					}}
-				>
-					<span class="line-clamp-1">
-						{getDisplayTitle(formattedTitle(decodeString(sourceIds[token.ids[0] - 1])))}
-						<span class="dark:text-white/50 text-black/50">+{(token?.ids ?? []).length - 1}</span>
-					</span>
-				</button>
-			</LinkPreview.Trigger>
-			<LinkPreview.Portal>
-				<LinkPreview.Content class="z-[999]" align="start" strategy="fixed" sideOffset={6}>
-					<div class="bg-gray-50 dark:bg-gray-850 rounded-xl p-1 cursor-pointer">
-						{#each token.citationIdentifiers ?? token.ids as identifier}
-							{@const id =
-								typeof identifier === 'string' ? parseInt(identifier.split('#')[0]) : identifier}
-							<div class="">
-								<Source id={identifier} title={sourceIds[id - 1]} {onClick} />
-							</div>
-						{/each}
-					</div>
-				</LinkPreview.Content>
-			</LinkPreview.Portal>
-		</LinkPreview.Root>
-	{/if}
-{:else}
+{#if !sources.length}
 	<span>{token.raw}</span>
+{:else if sources.length === 1}
+	<Source {...sources[0]} {onClick} />
+{:else}
+	<Popover.Root bind:open>
+		<Popover.Trigger
+			aria-label={$i18n.t('Toggle {{COUNT}} sources', { COUNT: sources.length })}
+			class="text-[0.625rem] inline-flex max-w-full items-center gap-1 translate-y-[2px] px-2 py-0.5 dark:bg-white/5 dark:text-white/80 dark:hover:text-white bg-gray-50 text-black/80 hover:text-black transition rounded-xl"
+		>
+			<span class="max-w-44 truncate">{sources[0].title}</span>
+			<span class="dark:text-white/50 text-black/50">+{sources.length - 1}</span>
+		</Popover.Trigger>
+		<Popover.Portal>
+			<Popover.Content
+				role="dialog"
+				aria-label={$i18n.t('Sources')}
+				class="z-[999] max-h-64 overflow-y-auto rounded-xl bg-gray-50 p-1 shadow-lg dark:bg-gray-850"
+				align="start"
+				sideOffset={6}
+			>
+				{#each sources as source}
+					<div><Source {...source} onClick={select} /></div>
+				{/each}
+			</Popover.Content>
+		</Popover.Portal>
+	</Popover.Root>
 {/if}

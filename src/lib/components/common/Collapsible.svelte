@@ -12,7 +12,7 @@
 	dayjs.extend(duration);
 	dayjs.extend(relativeTime);
 
-	async function loadLocale(locales) {
+	async function loadLocale(locales: readonly string[] | undefined) {
 		if (!locales || !Array.isArray(locales)) {
 			return;
 		}
@@ -44,7 +44,9 @@
 
 	export let id = '';
 	export let title: string | null = null;
-	export let attributes = null;
+	export let dir: 'auto' | 'ltr' | 'rtl' | undefined = undefined;
+	export let attributes: { done?: string; type?: string; duration?: number | string } | null = null;
+	$: durationSeconds = Number(attributes?.duration);
 	export let chevronClassName = 'size-3';
 	export let chevronStrokeWidth = '2.75';
 
@@ -69,7 +71,7 @@
 	const collapsibleId = uuidv4();
 </script>
 
-<div {id} class={className}>
+<div {id} {dir} class={className}>
 	{#if title !== null}
 		<button
 			type="button"
@@ -95,15 +97,15 @@
 				<div class="">
 					{#if attributes?.type === 'reasoning'}
 						{#if (attributes?.done === 'true' || messageDone) && attributes?.duration}
-							{#if attributes.duration < 1}
+							{#if durationSeconds < 1}
 								{$i18n.t('Thought for less than a second')}
-							{:else if attributes.duration < 60}
+							{:else if durationSeconds < 60}
 								{$i18n.t('Thought for {{DURATION}} seconds', {
 									DURATION: attributes.duration
 								})}
 							{:else}
 								{$i18n.t('Thought for {{DURATION}}', {
-									DURATION: dayjs.duration(attributes.duration, 'seconds').humanize()
+									DURATION: dayjs.duration(durationSeconds, 'seconds').humanize()
 								})}
 							{/if}
 						{:else if attributes?.done === 'true' || messageDone}

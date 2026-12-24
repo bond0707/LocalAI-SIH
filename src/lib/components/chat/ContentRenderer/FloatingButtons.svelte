@@ -7,11 +7,12 @@
 
 	export let id = '';
 
-	export let actions = [];
-	export let onSetInputText = (text) => {};
+	type Action = import('$lib/stores').FloatingAction & { icon?: typeof ChatBubble };
+	export let actions: Action[] = [];
+	export let onSetInputText = (text: string) => {};
 
 	let floatingInput = false;
-	let selectedAction = null;
+	let selectedAction: Action | null = null;
 
 	let selectedText = '';
 	let floatingInputValue = '';
@@ -36,7 +37,7 @@
 		}
 	];
 
-	const actionHandler = (actionId) => {
+	const actionHandler = (actionId?: string) => {
 		let selectedContent = selectedText
 			.split('\n')
 			.map((line) => `> ${line}`)
@@ -97,7 +98,7 @@
 					aria-label={action.label}
 					class="px-1.5 py-[0.0625rem] hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl flex items-center gap-1 min-w-fit transition"
 					on:click={async () => {
-						selectedText = window.getSelection().toString();
+						selectedText = window.getSelection()?.toString() ?? '';
 						selectedAction = action;
 
 						if (action.prompt.includes('{{INPUT_CONTENT}}')) {
