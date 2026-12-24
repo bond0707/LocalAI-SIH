@@ -170,9 +170,16 @@ backend/.venv/bin/python scripts/test-local.py --onboarding
 backend/.venv/bin/python scripts/test-local.py --vision qwen3.5:0.8b --gateway --tls --browser
 docker compose build --pull=false open-webui gateway
 backend/.venv/bin/python scripts/test-local.py --compose --browser
+backend/.venv/bin/python scripts/test-local.py --private-lan
 ```
 
 The onboarding test first checks that the server rejects LAN startup without an administrator. It then creates an administrator locally, restarts the disposable server with HTTPS and signs in from a new browser profile. The browser trusts only the temporary test key for that run. The test uses loopback and leaves the machine trust store unchanged. Confirm the real network, organizational CA, client trust, backup recovery, memory budget and user load on the intended hardware. The Compose test uses a new random project name and removes only its own disposable volumes.
+
+### Rehearse LAN access without publishing ports
+
+Run `--private-lan` separately after building the local images. The test starts a temporary internal Docker network. It registers the administrator over loopback, creates two synthetic accounts and shares the model specified by `LOCALAI_TEST_MODEL`. The default test model is `smollm2:1.7b`. It restarts the native application launcher over HTTPS using an ephemeral certificate. Two client containers on distinct private addresses sign in and use the same model. They sign out and back in to check chat ownership. Only the model service can mount the staged model directory, read-only.
+
+The rehearsal checks private addresses, certificate validation, cookies, actual inference, chat isolation and log markers. It uses no published host ports or existing data volume. Teardown removes the temporary project and its database. The test does not change the workstation deployment or establish connectivity from physical devices. Test the intended DNS name, certificate trust, firewall rules and hardware capacity separately at the site.
 
 ## Local data and session lifecycle
 

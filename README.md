@@ -29,6 +29,8 @@ For a new installation, [prepare the offline files and models](docs/OFFLINE.md#p
 | Run Python | Review the code, optionally choose **Add local files**, then click **Run**. Use **Stop** to cancel a calculation. Files added at the code block stay in the browser. Additional packages must be staged locally. |
 | Produce a file | Choose **Download response** on an assistant message to export Word, Excel or PowerPoint. Check results before approving or distributing them. |
 
+For a rehearsal without opening a host port, follow the [two-client HTTPS test](docs/OFFLINE.md#rehearse-lan-access-without-publishing-ports). It creates a disposable internal Docker network and temporary accounts.
+
 ## Operating limits
 
 - Model files, the compiled interface, OCR weights and dependencies must already be present. The running application does not install missing models, plugins or Python packages.

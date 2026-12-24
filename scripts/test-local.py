@@ -1349,12 +1349,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser', action='store_true')
     parser.add_argument('--onboarding', action='store_true', help='Test only native first-run setup and browser HTTPS')
+    parser.add_argument('--private-lan', action='store_true', help='Test two clients on an isolated HTTPS Docker LAN')
     parser.add_argument('--gateway', action='store_true')
     parser.add_argument('--compose', action='store_true', help='Use isolated Compose containers and disposable volumes')
     parser.add_argument('--tls', action='store_true')
     parser.add_argument('--vision', help='Also test a preinstalled vision model, e.g. qwen3.5:0.8b')
     parser.add_argument('--screenshots', type=Path)
     args = parser.parse_args()
+    if args.private_lan and (args.onboarding or args.compose or args.gateway or args.vision or args.tls or args.browser):
+        parser.error('Run --private-lan alone. It creates an internal Docker network without host ports.')
     if args.onboarding and (args.compose or args.gateway or args.vision):
         parser.error('Test first-run separately from Compose, gateway or vision checks.')
     if args.compose and (args.gateway or args.tls):
@@ -1363,6 +1366,11 @@ def main():
         os.environ['LOCALAI_TEST_SCREENSHOTS'] = str(args.screenshots.resolve())
     with tempfile.TemporaryDirectory(prefix='test-localai-') as folder:
         root = Path(folder)
+        if args.private_lan:
+            from verify_lan import run_lan
+
+            run_lan(root, CHAT, create_cert, ADMIN)
+            return
         if args.onboarding:
             with server(root, tls=True, expect_no_admin=True) as base:
                 assert base is None, 'An unconfigured server must refuse LAN mode.'

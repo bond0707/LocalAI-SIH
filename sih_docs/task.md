@@ -50,4 +50,6 @@ Compare the same typed label as a PNG, an image-only PDF and a mixed PDF. Check 
 
 ### 5. Network independence
 
+Run the [two-client rehearsal](../docs/OFFLINE.md#rehearse-lan-access-without-publishing-ports) to verify shared inference and separate histories over private HTTPS. Repeat from two actual client devices with the intended site certificate.
+
 Start cold with internet access denied. Keep the authorized LAN path available for a multi-user test. Verify login, chat, search, OCR, Python and exports. Compare **Local models → Server checks** with independent browser, DNS and host firewall observations. Include Ollama and native processes. For a standalone demonstration disconnect the network adapters before launch and repeat on loopback. Record actual results and test dates for the target site.
