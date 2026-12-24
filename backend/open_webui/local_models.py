@@ -40,6 +40,20 @@ class InferenceQueue:
     def __init__(self):
         self.lock = asyncio.Lock()
         self.clients = Counter()
+        self.release_after_reply = False
+
+    @property
+    def keep_alive(self):
+        return 0 if self.release_after_reply else IDLE
+
+    def set_release_after_reply(self, enabled: bool):
+        # One event loop owns admission and the temporary server-wide setting.
+        # A change cannot interrupt a running chat or a queued embedding batch.
+        if self.pending:
+            raise HTTPException(409, 'Wait for the model queue to become idle.')
+        if not enabled and not IDLE:
+            raise HTTPException(409, 'The server is configured to release memory after each request.')
+        self.release_after_reply = enabled
 
     @property
     def pending(self):
@@ -221,7 +235,7 @@ async def change_memory(name, load, user_id):
                 await _read(session, '/api/embed', {'model': name, 'input': [], 'keep_alive': 0}, timeout=300)
             else:
                 await installed(session, name, 'completion')
-                args = {'model': name, 'stream': False, 'keep_alive': (IDLE or 60) if load else 0}
+                args = {'model': name, 'stream': False, 'keep_alive': (queue.keep_alive or min(60, IDLE or 60)) if load else 0}
                 if load:
                     args['options'] = {'num_ctx': CONTEXT}
                 await _read(session, '/api/generate', args, timeout=300)
@@ -232,7 +246,7 @@ async def change_memory(name, load, user_id):
 
 def constrain(payload: dict, caps: list[str]):
     """Use operator limits even if a chat preset, URL or browser overrides them."""
-    payload['keep_alive'] = IDLE
+    payload['keep_alive'] = queue.keep_alive
     if 'tools' not in caps:
         payload.pop('tools', None)
         payload.pop('tool_choice', None)

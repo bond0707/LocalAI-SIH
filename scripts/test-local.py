@@ -364,6 +364,7 @@ def test_concurrent(admin, member, body):
             chunks = response.iter_lines()
             assert next(chunks)
             expect(admin.post('/api/models/unload', json={'model': CHAT}), 409)
+            expect(admin.post('/api/models/memory', json={'release_after_reply': True}), 409)
             other = pool.submit(admin.post, '/api/chat/completions', json=body)
             for _ in range(20):
                 state = expect(admin.get('/api/models/local'))['queue']
@@ -758,6 +759,26 @@ def test_api(base, vision=None):
             raise AssertionError('Ollama did not release the test model.')
         print('PASS real load, Auto and streaming chat, memory release verified with Ollama')
 
+        memory = '/api/models/memory'
+        assert member.post(memory, json={'release_after_reply': True}).status_code in {401, 403}
+        expect(admin.post(memory, json={'release_after_reply': 'yes'}), 422)
+        expect(admin.post(memory, json={'release_after_reply': False, 'keep_alive': 900}), 422)
+        assert status['default_keep_alive'] == status['keep_alive'] > 0
+        assert expect(admin.post(memory, json={'release_after_reply': True}))['keep_alive'] == 0
+        user_status = expect(member.get('/api/models/local'))
+        assert 'default_keep_alive' not in user_status and user_status['keep_alive'] == 0
+        response = expect(member.post('/api/chat/completions', json=body))
+        assert response['choices'][0]['message']['content'].strip()
+        for _ in range(30):
+            if not expect(member.get('/api/models/local'))['models'][0]['loaded']:
+                break
+            time.sleep(0.5)
+        else:
+            raise AssertionError('Memory saver did not release the model after a member reply.')
+        restored = expect(admin.post(memory, json={'release_after_reply': False}))
+        assert restored['keep_alive'] == status['default_keep_alive']
+        print('PASS admin-only memory saver released real weights after a member reply and restored the idle timeout')
+
         if vision:
             test_vision(admin, vision)
 
@@ -1041,6 +1062,15 @@ def test_browser(base, root):
             row.wait_for()
             page.wait_for_timeout(300)
             screenshot('local-models')
+            saver = page.get_by_role('switch', name='Memory saver')
+            saver.click()
+            page.get_by_text('Release after each reply', exact=True).wait_for()
+            assert saver.get_attribute('aria-checked') == 'true'
+            screenshot('memory-saver')
+            saver.click()
+            page.get_by_text('Release after each reply', exact=True).wait_for(state='hidden')
+            assert saver.get_attribute('aria-checked') == 'false'
+            print('PASS memory saver in the administrator dialog')
             access = page.get_by_role('button', name='Manage access for ' + CHAT, exact=True)
             access.click()
             find = page.get_by_role('searchbox', name='Find an account or group')
@@ -1149,6 +1179,7 @@ def test_browser(base, root):
             assert not modal.get_by_role('checkbox').count()
             assert not modal.get_by_role('button', name=re.compile('^Manage access for ')).count()
             assert not modal.get_by_text('Server checks', exact=True).count()
+            assert not modal.get_by_role('switch', name='Memory saver').count()
             assert not modal.get_by_role('button', name=re.compile('^(Un)?[Ll]oad ')).count()
             screenshot('member-models')
             page.get_by_role('button', name='Close local models').click()

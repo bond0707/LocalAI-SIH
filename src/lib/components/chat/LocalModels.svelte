@@ -28,6 +28,7 @@
 		models: LocalModel[];
 		queue: { active: boolean; waiting: number; limit: number };
 		keep_alive: number;
+		default_keep_alive?: number;
 		context: number;
 		output: number;
 		ocr_files: boolean;
@@ -90,6 +91,25 @@
 	function choose(id: string) {
 		selectedModels = [id];
 		show = false;
+	}
+
+	async function setMemorySaver(enabled: boolean) {
+		if (!admin || !status?.default_keep_alive || changing || inUse || fetching) return;
+		changing = 'memory';
+		try {
+			const result = await localRequest('memory', { release_after_reply: enabled });
+			status = { ...status, keep_alive: result.keep_alive };
+			toast.success(
+				enabled
+					? 'Future replies and searches will release the model when finished.'
+					: 'Restored the server idle timeout.'
+			);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : String(err));
+			await refresh();
+		} finally {
+			changing = '';
+		}
 	}
 
 	async function change(
@@ -213,6 +233,43 @@
 					>{/if}
 			</div>
 			<div class="min-h-0 flex-1 overflow-y-auto px-3">
+				{#if admin && status.default_keep_alive !== undefined}
+					<div
+						class="mx-2 mb-2 flex items-center justify-between gap-3 rounded-xl border border-gray-200 px-3 py-2.5 text-xs dark:border-gray-700"
+					>
+						<div>
+							<div class="font-medium">Memory saver</div>
+							<p id="memory-saver-description" class="mt-1 text-gray-500 dark:text-gray-400">
+								{#if status.default_keep_alive === 0}
+									Always on. The server releases models after each reply or search.
+								{:else}
+									Release after each reply or search for everyone. The next request may take longer.
+									{#if status.keep_alive === 0}Resets on server restart.{/if}
+								{/if}
+							</p>
+						</div>
+						<button
+							type="button"
+							role="switch"
+							aria-label="Memory saver"
+							aria-describedby="memory-saver-description"
+							aria-checked={status.keep_alive === 0}
+							disabled={!status.default_keep_alive || inUse || !!changing || fetching}
+							class="flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-60 {status.keep_alive ===
+							0
+								? 'bg-emerald-600'
+								: 'bg-gray-300 dark:bg-gray-600'}"
+							on:click={() => setMemorySaver(status?.keep_alive !== 0)}
+						>
+							<span
+								class="size-4 rounded-full bg-white shadow-sm transition-transform {status.keep_alive ===
+								0
+									? 'translate-x-4 rtl:-translate-x-4'
+									: ''}"
+							></span>
+						</button>
+					</div>
+				{/if}
 				{#if admin && status.audit && status.embedding}
 					{@const embedding = status.embedding}
 					<details

@@ -291,6 +291,26 @@ class TestModelPolicy(unittest.TestCase):
 
 
 class TestQueue(unittest.IsolatedAsyncioTestCase):
+    async def test_memory_policy(self):
+        queue = models.InferenceQueue()
+        with patch.object(models, 'queue', queue), patch.object(models, 'IDLE', 90):
+            release = await queue.enter('member')
+            with self.assertRaises(HTTPException) as busy:
+                queue.set_release_after_reply(True)
+            self.assertEqual(busy.exception.status_code, 409)
+            self.assertEqual(queue.keep_alive, 90)
+            release()
+            queue.set_release_after_reply(True)
+            payload = {'keep_alive': 900}
+            models.constrain(payload, ['completion'])
+            self.assertEqual(payload['keep_alive'], 0)
+            queue.set_release_after_reply(False)
+            self.assertEqual(queue.keep_alive, 90)
+        with patch.object(models, 'IDLE', 0):
+            with self.assertRaises(HTTPException):
+                queue.set_release_after_reply(False)
+            self.assertEqual(queue.keep_alive, 0)
+
     async def test_exclusive_and_cancelled(self):
         q = models.InferenceQueue()
         release = await q.enter('a')

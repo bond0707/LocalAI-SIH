@@ -9,7 +9,7 @@ Use this checklist for the offline build on `ved`. It maps the [MRPL brief](prob
 | M1 | Self-hosted deployment | Native launcher and a three-container workstation deployment. Test from a backup before upgrading a production database. |
 | M2 | Multiple local weights | Chat and vision models come from a pre-staged Ollama store. An administrator shares selected models with users. |
 | M3 | Automatic routing | Unit tests cover general, coding, reasoning and vision requests. The integration test checks real text and image inference. |
-| M4 | Adding, loading and unloading models | Add trusted files offline. Verify load, cancellation, busy refusal, manual unload, idle release and memory use on target hardware. |
+| M4 | Adding, loading and unloading models | Add trusted files offline. Verify load, cancellation, busy refusal, manual unload, idle release, memory saver and memory use on target hardware. |
 | M5 | Local document search | Embedded Chroma and local embeddings, with private file indexes and separate collection grants. Test a read-only grant and revoke it. |
 | M6 | Multimodal understanding | Use an installed model advertising vision. Check labels on synthetic images and compare with the source manually. |
 | M7 | Local OCR | RapidOCR with verified weights and PDFium. Test mixed digital and image-only pages. Language and handwriting quality need representative samples. |

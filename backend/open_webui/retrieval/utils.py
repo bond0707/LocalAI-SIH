@@ -644,7 +644,7 @@ async def local_embeddings(query: str | list[str], prefix: str | None = None, us
         await local_models.installed(session, model, 'embedding')
         for start in range(0, len(values), batch_size):
             texts = values[start : start + batch_size]
-            form = {'input': texts, 'model': model, 'truncate': True, 'keep_alive': local_models.IDLE}
+            form = {'input': texts, 'model': model, 'truncate': True, 'keep_alive': local_models.queue.keep_alive}
             if RAG_EMBEDDING_PREFIX_FIELD_NAME == 'prefix' and isinstance(prefix, str):
                 form['prefix'] = prefix
             release = await local_models.queue.enter(user.id if user else 'local-index')

@@ -97,6 +97,8 @@ A private LAN still carries the prompts, uploads and responses between client an
 | `LOCALAI_QUEUE_LIMIT` | 12 | Total active and queued inference requests, 1 to 64. Each user may have up to three outstanding. |
 | `LOCALAI_OLLAMA_PORT` | 11435 | Loopback port for the managed model process. |
 
+An administrator can enable **Local models → Memory saver** when the queue is idle. It sets retention to zero for subsequent chat and embedding requests from all users. Requests can be slower when weights reload. Use **Unload** to release a model that was already idle. Disabling the switch or restarting restores the configured timeout. A site with `LOCALAI_KEEP_ALIVE=0` keeps immediate release enabled. Manual preload still allows a short warm-up, up to 60 seconds in memory saver mode.
+
 Select a model to use it on the next message, or have an administrator preload it. The server serializes generation and document embeddings. A manual memory change returns a busy response if inference is active or waiting. Cancelling a stream frees the slot. The queue times out after five minutes. A loaded model can still be replaced by the next requested model, including an embedding model. One loaded model does not guarantee that every installed model will fit.
 
 **Auto** chooses from models the current user can run. It considers image support, coding and reasoning cues, then favors an already loaded suitable model and smaller on-disk weights. These are heuristics. Select a specific model for reproducible tasks. Stage additional reviewed local manifests and blobs while the runner is stopped, restart and refresh the list. Cloud aliases and embedding-only models are excluded from chat.

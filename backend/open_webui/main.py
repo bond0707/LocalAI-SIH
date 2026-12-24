@@ -887,11 +887,12 @@ async def local_status(request: Request, user=Depends(get_verified_user)):
         checks = {
             'audit': await network_audit(user), 'embedding': request.app.state.local_embedding,
             'online': request.app.state.local_ollama_online,
+            'default_keep_alive': local_models.IDLE,
         }
     return {
         **checks,
         'models': items, 'queue': local_models.queue.status(),
-        'keep_alive': local_models.IDLE, 'context': local_models.CONTEXT, 'output': local_models.OUTPUT,
+        'keep_alive': local_models.queue.keep_alive, 'context': local_models.CONTEXT, 'output': local_models.OUTPUT,
         'ocr_files': ocr_files, 'lan': bool(os.environ['LOCALAI_SITE_ORIGIN']),
     }
 
@@ -903,6 +904,18 @@ async def network_audit(user=Depends(get_admin_user)):
         'scope': 'Python socket audit events since server start',
         'allowed_connections': network_guard.connections, 'blocked_attempts': network_guard.blocked,
     }
+
+
+class MemoryPolicyForm(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    release_after_reply: StrictBool
+
+
+@app.post('/api/models/memory')
+async def update_memory_policy(form_data: MemoryPolicyForm, user=Depends(get_admin_user)):
+    """Reduce retention for future requests, or restore the operator's startup setting."""
+    local_models.queue.set_release_after_reply(form_data.release_after_reply)
+    return {'keep_alive': local_models.queue.keep_alive}
 
 
 @app.post('/api/models/share')
